@@ -1,7 +1,7 @@
 # Maya
 
 Maya is the realtime voice layer for the Hermes Agent. The stack is fixed:
-faster-whisper (local STT), LiveKit turn-taking/VAD, ElevenLabs (TTS), and the
+faster-whisper `large-v3` (local STT, free), LiveKit turn-taking/VAD, ElevenLabs (TTS), and the
 Hermes API Server as the LLM/tool runner. Hermes owns the transcript, memory,
 tools, skills, and cron; Maya owns only audio I/O and the voice turn loop.
 DeepSeek is configured inside the Hermes profile, not inside Maya. Do not add
@@ -37,9 +37,12 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   for `approval.request` events. Posts decisions to
   `/v1/runs/{run_id}/approval`.
 - `src/maya_agent/stt_whisper.py`: `WhisperSTT` protocol adapter plus
-  `FasterWhisperTranscriber` (model cache, CUDA fallback, inference lock).
+  `FasterWhisperTranscriber` (model cache, CUDA fallback, inference lock,
+  beam search, VAD filter, hotwords).
 - `src/maya_agent/tts_elevenlabs.py`: ElevenLabs adapter.
 - `src/maya_agent/instructions.py`: voice prompt loading and language directive.
+- `src/maya_agent/hotkeys.py`: console mute shortcut. Patches the legacy
+  LiveKit `readkey` loop and toggles `session.input.set_audio_enabled(...)`.
 - `src/maya_agent/latency.py`: structured turn latency logging from session and
   LLM events.
 - `prompts/maya.md`: ephemeral voice-format contract, resolved through
@@ -75,6 +78,12 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   LLM path is `HermesLLM`.
 - Tool progress is spoken out of band with
   `session.say(..., add_to_chat_ctx=False)`; it must not enter the transcript.
+- `Ctrl+G` (configurable via `MAYA_MUTE_KEY`) toggles the console microphone by
+  calling `session.input.set_audio_enabled(...)`. The confirmation speech also
+  stays out of the chat context.
+- STT defaults to `large-v3` on CUDA/float16 with `beam_size=5`, VAD filtering,
+  and optional `WHISPER_HOTWORDS`. It is local and free. `large-v3-turbo` is the
+  faster alternative; do not switch to a cloud STT without a deliberate decision.
 - Dangerous commands stay approval-gated. Hermes Desktop is the primary approval
   surface; `approvals.py` is the headless fallback. Never disable approvals for
   unattended voice runs.

@@ -56,10 +56,22 @@ def _load_model(model_size: str, device: str, compute_type: str) -> WhisperModel
 
 
 class FasterWhisperTranscriber:
-    def __init__(self, *, model_size: str, device: str, compute_type: str) -> None:
+    def __init__(
+        self,
+        *,
+        model_size: str,
+        device: str,
+        compute_type: str,
+        beam_size: int = 5,
+        vad_filter: bool = True,
+        hotwords: str = "",
+    ) -> None:
         self._model_size = model_size
         self._device = device
         self._compute_type = compute_type
+        self._beam_size = beam_size
+        self._vad_filter = vad_filter
+        self._hotwords = hotwords
 
     @property
     def model(self) -> str:
@@ -82,8 +94,9 @@ class FasterWhisperTranscriber:
                 segments, _ = model.transcribe(
                     wav_file.name,
                     language=language,
-                    beam_size=1,
-                    vad_filter=False,
+                    beam_size=self._beam_size,
+                    vad_filter=self._vad_filter,
+                    hotwords=self._hotwords or None,
                     condition_on_previous_text=False,
                     without_timestamps=True,
                 )
@@ -145,5 +158,8 @@ def build_whisper_stt(settings: WhisperSettings, language: str | None) -> Whispe
         model_size=settings.model,
         device=settings.device,
         compute_type=settings.compute_type,
+        beam_size=settings.beam_size,
+        vad_filter=settings.vad_filter,
+        hotwords=settings.hotwords,
     )
     return WhisperSTT(transcriber=transcriber, language=language)

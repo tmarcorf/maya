@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 
@@ -8,6 +9,7 @@ from livekit import agents
 from livekit.agents import AgentServer, JobContext, JobProcess
 from livekit.plugins import silero
 
+from . import hotkeys
 from .config import PROJECT_ROOT, load_settings
 from .instructions import greeting_instructions
 from .latency import attach_turn_latency_logger
@@ -37,6 +39,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     vad = ctx.proc.userdata.get("vad") or silero.VAD.load()
     session = build_session(settings, vad, session_id=str(ctx.room.sid))
+    hotkeys.register(session, asyncio.get_running_loop())
     llm = session.llm
     attach_turn_latency_logger(
         session,
@@ -57,6 +60,7 @@ def build_server() -> AgentServer:
 
 def main() -> None:
     load_dotenv(PROJECT_ROOT / ".env")
+    hotkeys.install()
     agents.cli.run_app(build_server())
 
 

@@ -14,7 +14,7 @@ Voz -> Maya (VAD / faster-whisper / turn-taking)
 
 Stack da camada de voz:
 
-- STT local com **faster-whisper** (modelo `medium` por padrão)
+- STT local e gratuito com **faster-whisper** (modelo `large-v3` por padrão)
 - TTS **ElevenLabs** (`eleven_flash_v2_5`)
 - VAD Silero + turn detector multimodal multilíngue do LiveKit
 - **Hermes API Server** como LLM e executor de ferramentas
@@ -58,7 +58,8 @@ maya/
 - Hermes Agent instalado (`hermes --version`)
 - Chave e voz da **ElevenLabs**
 - Chave da **DeepSeek** no perfil do Hermes
-- GPU NVIDIA é opcional; o Whisper roda em CUDA com fallback automático para CPU
+- GPU NVIDIA recomendada para o `large-v3` (≈3 GB de VRAM em float16); o Whisper
+  roda em CUDA com fallback automático para CPU
 - Docker (opcional, para um LiveKit server local) ou o binário `livekit-server`
 
 ## Hermes: perfil `maya-voice`
@@ -149,6 +150,49 @@ turn latency: end of speech -> first agent audio: 842 ms {"room": "...", "sessio
   (`http://127.0.0.1:8765/`) e disparam `notify-send`. O Hermes Desktop continua
   sendo a superfície principal quando enxerga o run.
 - Se o Hermes estiver fora do ar, a Maya fala um erro curto e tenta uma vez.
+
+## STT local
+
+O padrão é o `large-v3`, o modelo Whisper multilíngue mais preciso e gratuito.
+Na primeira execução ele baixa ~3 GB do Hugging Face. Configuração recomendada
+para precisão:
+
+```dotenv
+WHISPER_MODEL=large-v3
+WHISPER_DEVICE=cuda
+WHISPER_COMPUTE_TYPE=float16
+WHISPER_BEAM_SIZE=5
+WHISPER_VAD_FILTER=true
+WHISPER_HOTWORDS=
+```
+
+- `WHISPER_BEAM_SIZE=5` melhora bastante a precisão em relação ao decode greedy.
+  Se a latência pesar, `large-v3-turbo` é mais rápido com precisão um pouco menor.
+- `WHISPER_VAD_FILTER=true` remove silêncio antes de transcrever.
+- `WHISPER_HOTWORDS` aceita nomes e termos separados por vírgula para reduzir
+  erros em palavras específicas (ex.: `Maya, Hermes, São Paulo`).
+- Sem GPU, use `WHISPER_DEVICE=cpu` e `WHISPER_COMPUTE_TYPE=int8`; fica mais
+  lento, mas continua gratuito.
+
+## Atalho de mudo
+
+No `./run.sh console`, pressione **Ctrl+G** para pausar a audição da Maya.
+Pressione de novo para voltar a ouvir. A Maya confirma com uma frase curta
+(“Microfone pausado.” / “Pode falar.”).
+
+`Ctrl+T` continua sendo o atalho do console do LiveKit para alternar para modo
+texto; ele não é o mudo e não deve ser usado como `MAYA_MUTE_KEY`. `Ctrl+C`
+continua sendo sair.
+
+Para escolher outra tecla, defina `MAYA_MUTE_KEY` no `.env`:
+
+```dotenv
+MAYA_MUTE_KEY=ctrl+b
+```
+
+O atalho vale para o console legado do LiveKit. No modo `dev`/sala LiveKit não
+há leitor de teclado local; nesse modo o mudo precisaria de um canal de controle
+separado.
 
 ## Ferramentas
 

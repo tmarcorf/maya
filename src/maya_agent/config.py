@@ -34,6 +34,9 @@ class WhisperSettings:
     model: str
     device: str
     compute_type: str
+    beam_size: int
+    vad_filter: bool
+    hotwords: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +186,17 @@ def _load_whisper_settings(env: Mapping[str, str]) -> WhisperSettings:
     if device not in {"auto", "cpu", "cuda"}:
         raise ValueError("WHISPER_DEVICE must be 'auto', 'cpu' or 'cuda'")
 
+    beam_size = _env_int(env, "WHISPER_BEAM_SIZE", 5)
+    if not 1 <= beam_size <= 10:
+        raise ValueError("WHISPER_BEAM_SIZE must be between 1 and 10")
+
     return WhisperSettings(
-        model=_env(env, "WHISPER_MODEL", "medium"),
+        model=_env(env, "WHISPER_MODEL", "large-v3"),
         device=device,
         compute_type=_env(env, "WHISPER_COMPUTE_TYPE", "default").lower(),
+        beam_size=beam_size,
+        vad_filter=_env_bool(env, "WHISPER_VAD_FILTER", True),
+        hotwords=_env(env, "WHISPER_HOTWORDS", ""),
     )
 
 

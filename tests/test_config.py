@@ -19,9 +19,12 @@ def test_defaults() -> None:
     assert settings.maya.language_name == "Brazilian Portuguese"
     assert settings.maya.prompt_path == PROJECT_ROOT / "prompts" / "maya.md"
     assert settings.maya.timezone == "America/Sao_Paulo"
-    assert settings.whisper.model == "medium"
+    assert settings.whisper.model == "large-v3"
     assert settings.whisper.device == "auto"
     assert settings.whisper.compute_type == "default"
+    assert settings.whisper.beam_size == 5
+    assert settings.whisper.vad_filter is True
+    assert settings.whisper.hotwords == ""
     assert settings.hermes.base_url == "http://127.0.0.1:8642/p/maya-voice/v1"
     assert settings.hermes.model == "hermes-agent"
     assert settings.hermes.session_key == "maya-user"
@@ -219,3 +222,19 @@ def test_whisper_device_is_validated() -> None:
 def test_turn_detector_version_is_validated() -> None:
     with pytest.raises(ValueError, match="TURN_DETECTOR_VERSION"):
         load_settings({**BASE_ENV, "TURN_DETECTOR_VERSION": "v2"})
+
+
+def test_whisper_beam_size_is_validated() -> None:
+    with pytest.raises(ValueError, match="WHISPER_BEAM_SIZE"):
+        load_settings({**BASE_ENV, "WHISPER_BEAM_SIZE": "11"})
+
+
+def test_whisper_vad_filter_is_validated() -> None:
+    with pytest.raises(ValueError, match="WHISPER_VAD_FILTER"):
+        load_settings({**BASE_ENV, "WHISPER_VAD_FILTER": "sometimes"})
+
+
+def test_whisper_hotwords_are_loaded() -> None:
+    settings = load_settings({**BASE_ENV, "WHISPER_HOTWORDS": "Maya, Hermes"})
+
+    assert settings.whisper.hotwords == "Maya, Hermes"
