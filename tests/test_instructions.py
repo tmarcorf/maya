@@ -36,7 +36,6 @@ def test_build_instructions_appends_language_directive(tmp_path) -> None:
     settings = MayaSettings(
         language="pt-BR",
         prompt_path=prompt_path,
-        timezone="America/Sao_Paulo",
     )
 
     instructions = build_instructions(settings)
@@ -49,7 +48,6 @@ def test_greeting_instructions_use_language(tmp_path) -> None:
     settings = MayaSettings(
         language="en-US",
         prompt_path=tmp_path / "unused.md",
-        timezone="America/Sao_Paulo",
     )
 
     greeting = greeting_instructions(settings)

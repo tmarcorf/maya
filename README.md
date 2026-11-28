@@ -1,29 +1,29 @@
 # Maya
 
-Maya é a camada de voz em tempo real. O cérebro — LLM, ferramentas, memória,
-skills e cron — fica no [Hermes Agent](https://github.com/NousResearch/hermes-agent).
-A Maya cuida de VAD, STT, turn-taking, barge-in e TTS; o Hermes recebe texto e
-devolve texto em stream.
+Maya is the realtime voice layer. The brain — LLM, tools, memory, skills, and
+cron — lives in [Hermes Agent](https://github.com/NousResearch/hermes-agent).
+Maya handles VAD, STT, turn-taking, barge-in, and TTS; Hermes receives text and
+streams text back.
 
 ```text
-Voz -> Maya (VAD / faster-whisper / turn-taking)
-         -> HermesLLM -> Hermes API Server /p/maya-voice/v1
-                          -> DeepSeek + tools + memória + skills
-         <- stream de texto -> ElevenLabs TTS -> Voz
+Voice -> Maya (VAD / faster-whisper / turn-taking)
+          -> HermesLLM -> Hermes API Server /p/maya-voice/v1
+                           -> DeepSeek + tools + memory + skills
+         <- text stream -> ElevenLabs TTS -> Voice
 ```
 
-Stack da camada de voz:
+Voice layer stack:
 
-- STT local e gratuito com **faster-whisper** (modelo `large-v3` por padrão)
-- TTS **ElevenLabs** (`eleven_flash_v2_5`)
-- VAD Silero + turn detector multimodal multilíngue do LiveKit
-- **Hermes API Server** como LLM e executor de ferramentas
-- Modelo **DeepSeek** configurado no perfil do Hermes
-- Português do Brasil por padrão, com troca para inglês por configuração
-- Log de latência estruturado por turno
-- Página local de aprovação para comandos perigosos
+- Local, free STT with **faster-whisper** (`large-v3` by default)
+- **ElevenLabs** TTS (`eleven_flash_v2_5`)
+- Silero VAD + LiveKit multilingual multimodal turn detector
+- **Hermes API Server** as the LLM and tool runner
+- **DeepSeek** model configured in the Hermes profile
+- Brazilian Portuguese by default, switchable to English via configuration
+- Structured per-turn latency logging
+- Local approval page for dangerous commands
 
-## Estrutura
+## Structure
 
 ```text
 maya/
@@ -34,38 +34,37 @@ maya/
 ├── docker-compose.yml
 ├── run.sh
 ├── prompts/
-│   └── maya.md              # contrato de formato de voz (efêmero)
+│   └── maya.md              # voice-format contract (ephemeral)
 ├── src/
 │   └── maya_agent/
 │       ├── __init__.py
 │       ├── __main__.py
 │       ├── agent.py
-│       ├── approvals.py     # página/CLI local de aprovação
+│       ├── approvals.py     # local approval page/CLI
 │       ├── config.py
 │       ├── instructions.py
 │       ├── latency.py
-│       ├── llm_hermes.py    # adaptador SSE do API server
+│       ├── llm_hermes.py    # API server SSE adapter
 │       ├── session.py
 │       ├── stt_whisper.py
-│       ├── tts_elevenlabs.py
-│       └── tools/           # legado: mantido, mas não ligado ao Agent
+│       └── tts_elevenlabs.py
 └── tests/
 ```
 
-## Pré-requisitos
+## Prerequisites
 
-- Python 3.11+ e [uv](https://docs.astral.sh/uv/)
-- Hermes Agent instalado (`hermes --version`)
-- Chave e voz da **ElevenLabs**
-- Chave da **DeepSeek** no perfil do Hermes
-- GPU NVIDIA recomendada para o `large-v3` (≈3 GB de VRAM em float16); o Whisper
-  roda em CUDA com fallback automático para CPU
-- Docker (opcional, para um LiveKit server local) ou o binário `livekit-server`
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+- Hermes Agent installed (`hermes --version`)
+- **ElevenLabs** key and voice
+- **DeepSeek** key in the Hermes profile
+- NVIDIA GPU recommended for `large-v3` (≈3 GB of VRAM in float16); Whisper runs
+  on CUDA with automatic fallback to CPU
+- Docker (optional, for a local LiveKit server) or the `livekit-server` binary
 
-## Hermes: perfil `maya-voice`
+## Hermes: the `maya-voice` profile
 
-A Maya usa um perfil Hermes separado. O perfil `default` do Hermes já se chama
-"Maya"; para não criar duas Mayas, o perfil da voz se chama `maya-voice`.
+Maya uses a separate Hermes profile. The Hermes `default` profile is already
+named "Maya"; to avoid two Mayas, the voice profile is named `maya-voice`.
 
 ```bash
 hermes profile create maya-voice --clone-from default --no-alias
@@ -78,19 +77,19 @@ hermes -p maya-voice config set platforms.api_server.approval_events true
 hermes -p maya-voice skills install official/finance/stocks --yes
 ```
 
-Edite `~/.hermes/profiles/maya-voice/.env` e defina:
+Edit `~/.hermes/profiles/maya-voice/.env` and set:
 
 ```dotenv
 API_SERVER_ENABLED=true
-API_SERVER_KEY=uma-chave-forte
+API_SERVER_KEY=a-strong-key
 DEEPSEEK_API_KEY=...
 ```
 
-O perfil `maya-voice` usa o modelo `deepseek-flash` e o backend de terminal
-local. O `SOUL.md` do perfil define a persona; `prompts/maya.md` define apenas o
-formato falado.
+The `maya-voice` profile uses the `deepseek-flash` model and the local terminal
+backend. The profile's `SOUL.md` defines the persona; `prompts/maya.md` defines
+only the spoken format.
 
-Reinicie o gateway e confira:
+Restart the gateway and check:
 
 ```bash
 hermes gateway restart
@@ -98,28 +97,29 @@ curl -H "Authorization: Bearer $API_SERVER_KEY" \
   http://127.0.0.1:8642/p/maya-voice/v1/models
 ```
 
-O plugin de clima (`hermes -p maya-voice plugins install weather`) é opcional e
-pesado: alguns caminhos exigem Rust. Sem ele, clima é resolvido por busca na web.
+The weather plugin (`hermes -p maya-voice plugins install weather`) is optional
+and heavy: some paths require Rust. Without it, weather is resolved via web
+search.
 
-## Configuração da Maya
+## Maya configuration
 
 ```bash
 cp .env.example .env
 ```
 
-Mínimo:
+Minimum:
 
 ```dotenv
 HERMES_BASE_URL=http://127.0.0.1:8642/p/maya-voice/v1
-HERMES_API_KEY=uma-chave-forte
+HERMES_API_KEY=a-strong-key
 HERMES_MODEL=hermes-agent
 ELEVENLABS_API_KEY=...
 ELEVENLABS_VOICE_ID=...
 ```
 
-A Maya **não** precisa de `DEEPSEEK_API_KEY`; ela só fala com o Hermes.
+Maya does **not** need `DEEPSEEK_API_KEY`; it only talks to Hermes.
 
-## Rodar
+## Running
 
 ```bash
 uv sync
@@ -127,35 +127,34 @@ uv run python -m livekit.agents download-files
 ./run.sh console
 ```
 
-O `run.sh` expõe as bibliotecas CUDA instaladas via pip no `LD_LIBRARY_PATH`.
-Sem ele, o Whisper pode cair para CPU.
+`run.sh` exposes the pip-installed CUDA libraries on `LD_LIBRARY_PATH`. Without
+it, Whisper may fall back to CPU.
 
-No console, cada turno gera uma linha como:
+In the console, each turn produces a line like:
 
 ```text
 turn latency: end of speech -> first agent audio: 842 ms {"room": "...", "session_id": "...", "first_audio_ms": 842, "first_token_ms": 312, "tool_ack_ms": null}
 ```
 
-## Como a integração funciona
+## How the integration works
 
-- A Maya manda apenas a **última fala** do usuário para o Hermes.
-- `X-Hermes-Session-Id` é fixo por sala LiveKit: cada chamada começa um
-  transcript novo no Hermes.
-- `X-Hermes-Session-Key` escopa a memória de longo prazo do usuário.
-- O Hermes é dono do transcript, das ferramentas e da memória; a Maya não
-  registra ferramentas locais.
-- Eventos `hermes.tool.progress` viram falas curtas de progresso via
+- Maya sends only the user's **latest utterance** to Hermes.
+- `X-Hermes-Session-Id` is fixed per LiveKit room: each call starts a new
+  transcript in Hermes.
+- `X-Hermes-Session-Key` scopes the user's long-term memory.
+- Hermes owns the transcript, tools, and memory; Maya registers no local tools.
+- `hermes.tool.progress` events become short progress phrases via
   `session.say(..., add_to_chat_ctx=False)`.
-- Eventos `approval.request` abrem a página local de aprovação
-  (`http://127.0.0.1:8765/`) e disparam `notify-send`. O Hermes Desktop continua
-  sendo a superfície principal quando enxerga o run.
-- Se o Hermes estiver fora do ar, a Maya fala um erro curto e tenta uma vez.
+- `approval.request` events open the local approval page
+  (`http://127.0.0.1:8765/`) and trigger `notify-send`. Hermes Desktop remains the
+  primary surface when it can see the run.
+- If Hermes is down, Maya speaks a short error and retries once.
 
-## STT local
+## Local STT
 
-O padrão é o `large-v3`, o modelo Whisper multilíngue mais preciso e gratuito.
-Na primeira execução ele baixa ~3 GB do Hugging Face. Configuração recomendada
-para precisão:
+The default is `large-v3`, the most accurate free multilingual Whisper model. On
+first run it downloads ~3 GB from Hugging Face. Recommended configuration for
+accuracy:
 
 ```dotenv
 WHISPER_MODEL=large-v3
@@ -166,62 +165,62 @@ WHISPER_VAD_FILTER=true
 WHISPER_HOTWORDS=
 ```
 
-- `WHISPER_BEAM_SIZE=5` melhora bastante a precisão em relação ao decode greedy.
-  Se a latência pesar, `large-v3-turbo` é mais rápido com precisão um pouco menor.
-- `WHISPER_VAD_FILTER=true` remove silêncio antes de transcrever.
-- `WHISPER_HOTWORDS` aceita nomes e termos separados por vírgula para reduzir
-  erros em palavras específicas (ex.: `Maya, Hermes, São Paulo`).
-- Sem GPU, use `WHISPER_DEVICE=cpu` e `WHISPER_COMPUTE_TYPE=int8`; fica mais
-  lento, mas continua gratuito.
+- `WHISPER_BEAM_SIZE=5` substantially improves accuracy over greedy decoding. If
+  latency becomes a problem, `large-v3-turbo` is faster with slightly lower
+  accuracy.
+- `WHISPER_VAD_FILTER=true` removes silence before transcribing.
+- `WHISPER_HOTWORDS` accepts comma-separated names and terms to reduce errors on
+  specific words (e.g. `Maya, Hermes, São Paulo`).
+- Without a GPU, use `WHISPER_DEVICE=cpu` and `WHISPER_COMPUTE_TYPE=int8`; it is
+  slower but still free.
 
-## Atalho de mudo
+## Mute shortcut
 
-No `./run.sh console`, pressione **Ctrl+G** para pausar a audição da Maya.
-Pressione de novo para voltar a ouvir. A Maya confirma com uma frase curta
-(“Microfone pausado.” / “Pode falar.”).
+In `./run.sh console`, press **Ctrl+G** to pause Maya's listening. Press it again
+to resume. Maya confirms with a short phrase ("Microphone paused." / "Go
+ahead.").
 
-`Ctrl+T` continua sendo o atalho do console do LiveKit para alternar para modo
-texto; ele não é o mudo e não deve ser usado como `MAYA_MUTE_KEY`. `Ctrl+C`
-continua sendo sair.
+`Ctrl+T` is still the LiveKit console shortcut for switching to text mode; it is
+not the mute key and must not be used as `MAYA_MUTE_KEY`. `Ctrl+C` is still exit.
 
-Para escolher outra tecla, defina `MAYA_MUTE_KEY` no `.env`:
+To choose another key, set `MAYA_MUTE_KEY` in `.env`:
 
 ```dotenv
 MAYA_MUTE_KEY=ctrl+b
 ```
 
-O atalho vale para o console legado do LiveKit. No modo `dev`/sala LiveKit não
-há leitor de teclado local; nesse modo o mudo precisaria de um canal de controle
-separado.
+The shortcut works in the legacy LiveKit console. In `dev`/LiveKit room mode
+there is no local keyboard reader; muting in that mode would need a separate
+control channel.
 
-## Ferramentas
+## Tools
 
-As ferramentas antigas da Maya continuam no repositório, mas não estão ligadas ao
-`Agent`. Quem executa ferramentas é o Hermes:
+Maya registers no local tools. Hermes executes everything:
 
-- terminal, arquivos, código, browser, web, visão, memória, skills, cron,
-  subagentes, `computer_use`
-- mercado/ações via skill oficial `finance/stocks` (Yahoo Finance)
-- clima via busca na web (ou plugin `weather`, se habilitado)
+- terminal, files, code, browser, web, vision, memory, skills, cron,
+  subagents, `computer_use`
+- market/stocks via the official `finance/stocks` skill (Yahoo Finance)
+- weather via web search (or the `weather` plugin, if enabled)
 
-## Comandos úteis
+## Useful commands
 
 ```bash
-./run.sh console                 # console com CUDA configurado
-./run.sh dev                     # modo dev conectado ao LiveKit
-uv run pytest                    # testes
+./run.sh console                 # console with CUDA configured
+./run.sh dev                     # dev mode connected to LiveKit
+uv run pytest                    # tests
 uvx ruff check .                 # lint
 ```
 
-## Testes
+## Tests
 
-Os testes não carregam `.env`, não baixam modelos e não fazem chamadas de rede.
-O adaptador do Hermes é testado com um transporte SSE falso.
+Tests do not load `.env`, download models, or make network calls. The Hermes
+adapter is tested with a fake SSE transport.
 
 ## Troubleshooting
 
-- `401` no Hermes: `HERMES_API_KEY` da Maya difere do `API_SERVER_KEY` do perfil.
-- `404` no Hermes: confira `HERMES_BASE_URL` e o prefixo `/p/maya-voice/v1`.
-- Aprovação não aparece: abra `http://127.0.0.1:8765/`; confira `notify-send`.
-- Hermes lento: meça `first_token_ms` e `tool_ack_ms`; o perfil usa
-  `deepseek-flash` com reasoning desligado.
+- `401` from Hermes: Maya's `HERMES_API_KEY` differs from the profile's
+  `API_SERVER_KEY`.
+- `404` from Hermes: check `HERMES_BASE_URL` and the `/p/maya-voice/v1` prefix.
+- Approval does not appear: open `http://127.0.0.1:8765/`; check `notify-send`.
+- Hermes slow: measure `first_token_ms` and `tool_ack_ms`; the profile uses
+  `deepseek-flash` with reasoning disabled.

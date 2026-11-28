@@ -47,9 +47,6 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   LLM events.
 - `prompts/maya.md`: ephemeral voice-format contract, resolved through
   `MAYA_PROMPT_PATH`. The persona lives in the Hermes profile's `SOUL.md`.
-- `src/maya_agent/tools/`: legacy PHP-era tool modules kept in the tree but not
-  wired to `Agent`. Hermes executes tools now; do not re-enable these without a
-  deliberate decision.
 
 ## Hermes profile
 
