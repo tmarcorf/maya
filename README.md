@@ -35,6 +35,7 @@ maya/
 ├── run.sh
 ├── prompts/
 │   └── maya.md              # voice-format contract (ephemeral)
+├── frontend/                # React + Vite local UI (spike)
 ├── src/
 │   └── maya_agent/
 │       ├── __init__.py
@@ -42,12 +43,15 @@ maya/
 │       ├── agent.py
 │       ├── approvals.py     # local approval page/CLI
 │       ├── config.py
+│       ├── constants.py
 │       ├── instructions.py
 │       ├── latency.py
 │       ├── llm_hermes.py    # API server SSE adapter
 │       ├── session.py
 │       ├── stt_whisper.py
-│       └── tts_elevenlabs.py
+│       ├── tts_elevenlabs.py
+│       ├── ui_bridge.py     # LiveKit data channel + attributes
+│       └── ui_server.py     # token endpoint + static UI
 └── tests/
 ```
 
@@ -138,6 +142,36 @@ turn latency: end of speech -> first agent audio: 842 ms {"room": "...", "sessio
 turn breakdown: {"room": "...", "session_id": "...", "first_audio_ms": 842, "first_token_ms": 312, "stt_ms": 210, "transcription_ms": 210, "tool_ack_ms": null, "tool_ms": null, "llm_duration_ms": 1480, "tts_ttfb_ms": 140, "e2e_ms": 842, "playback_ms": 12}
 ```
 
+## Local web UI (spike)
+
+The first UI iteration is a local React app with an orb that mirrors Maya's state
+(muted, listening, thinking, speaking), a live transcript, tool activity, and a
+microphone toggle. It uses LiveKit for audio and a data channel for state; the
+Hermes API server remains the source of truth for tools, memory, and cron.
+
+Each UI connection gets a fresh room suffix (`MAYA_ROOM-<id>`), which guarantees
+a new agent dispatch and avoids stale rooms from earlier attempts.
+
+```bash
+docker compose up -d                 # LiveKit server
+./run.sh ui                          # agent worker + UI token server
+cd frontend && npm install && npm run dev
+```
+
+Open `http://localhost:5173`. To serve the built UI from the Python server
+instead:
+
+```bash
+cd frontend && npm run build
+uv run python -m maya_agent.ui_server
+# http://127.0.0.1:8787
+```
+
+`./run.sh ui` starts the agent in `dev` mode and the UI server on
+`127.0.0.1:8787`. The UI is local-only by design. The current spike does **not**
+include history, cron controls, or inline approvals yet; approvals still open
+the local page at `http://127.0.0.1:8765/`.
+
 ## How the integration works
 
 - Maya sends only the user's **latest utterance** to Hermes.
@@ -217,6 +251,8 @@ Maya registers no local tools. Hermes executes everything:
 ```bash
 ./run.sh console                 # console with CUDA configured
 ./run.sh dev                     # dev mode connected to LiveKit
+./run.sh ui                      # agent dev mode + local UI server
+cd frontend && npm run dev       # UI dev server (http://localhost:5173)
 uv run pytest                    # tests
 uvx ruff check .                 # lint
 ```

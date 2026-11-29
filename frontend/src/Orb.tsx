@@ -1,0 +1,181 @@
+import { useEffect, useRef } from "react";
+
+export type OrbState =
+  | "idle"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "muted"
+  | "error"
+  | "connecting";
+
+type Palette = {
+  primary: string;
+  secondary: string;
+  core: string;
+};
+
+const PALETTE: Record<OrbState, Palette> = {
+  idle: {
+    primary: "rgba(125, 211, 252, 0.42)",
+    secondary: "rgba(148, 163, 184, 0.28)",
+    core: "rgba(56, 189, 248, 0.10)",
+  },
+  listening: {
+    primary: "rgba(94, 234, 212, 0.72)",
+    secondary: "rgba(56, 189, 248, 0.48)",
+    core: "rgba(45, 212, 191, 0.14)",
+  },
+  thinking: {
+    primary: "rgba(251, 191, 36, 0.68)",
+    secondary: "rgba(244, 114, 182, 0.42)",
+    core: "rgba(251, 191, 36, 0.10)",
+  },
+  speaking: {
+    primary: "rgba(196, 181, 253, 0.85)",
+    secondary: "rgba(96, 165, 250, 0.55)",
+    core: "rgba(167, 139, 250, 0.16)",
+  },
+  muted: {
+    primary: "rgba(148, 163, 184, 0.34)",
+    secondary: "rgba(100, 116, 139, 0.24)",
+    core: "rgba(71, 85, 105, 0.12)",
+  },
+  error: {
+    primary: "rgba(248, 113, 113, 0.78)",
+    secondary: "rgba(251, 146, 60, 0.45)",
+    core: "rgba(248, 113, 113, 0.12)",
+  },
+  connecting: {
+    primary: "rgba(148, 163, 184, 0.38)",
+    secondary: "rgba(125, 211, 252, 0.30)",
+    core: "rgba(125, 211, 252, 0.08)",
+  },
+};
+
+function drawRing(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  state: OrbState,
+  time: number,
+  index: number,
+  palette: Palette,
+) {
+  ctx.beginPath();
+  if (state === "muted") {
+    ctx.arc(cx, cy, radius, Math.PI * 0.18, Math.PI * 1.82);
+  } else if (state === "thinking") {
+    ctx.setLineDash([radius * 0.18, radius * 0.12]);
+    ctx.lineDashOffset = -time * 60 * (index % 2 === 0 ? 1 : -1);
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  } else {
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  }
+  ctx.lineWidth = state === "speaking" ? 3.5 : 2;
+  ctx.strokeStyle = index === 1 ? palette.secondary : palette.primary;
+  ctx.globalAlpha = 0.78 - index * 0.16;
+  ctx.shadowBlur = state === "error" ? 26 : 18;
+  ctx.shadowColor = palette.primary;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
+}
+
+function render(
+  canvas: HTMLCanvasElement,
+  state: OrbState,
+  time: number,
+) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const width = canvas.clientWidth || 320;
+  const height = canvas.clientHeight || 320;
+  const cx = width / 2;
+  const cy = height / 2;
+  const base = Math.min(width, height) * 0.29;
+  const palette = PALETTE[state];
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+
+  const glow = ctx.createRadialGradient(cx, cy, base * 0.08, cx, cy, base * 1.7);
+  glow.addColorStop(0, palette.core);
+  glow.addColorStop(0.55, palette.core);
+  glow.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  const speed =
+    state === "speaking" ? 2.6 : state === "thinking" ? 1.4 : state === "error" ? 4 : 0.7;
+  const amplitude =
+    state === "speaking" ? 9 : state === "listening" ? 5 : state === "error" ? 5 : 1.6;
+
+  for (let index = 0; index < 3; index += 1) {
+    const phase = time * speed + index * 0.85;
+    const radius = base * (1 + index * 0.13) + Math.sin(phase) * amplitude;
+    drawRing(ctx, cx, cy, radius, state, time, index, palette);
+  }
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, base * 0.56, 0, Math.PI * 2);
+  ctx.fillStyle = palette.core;
+  ctx.fill();
+
+  if (state === "muted") {
+    ctx.beginPath();
+    ctx.moveTo(cx - base * 0.62, cy - base * 0.62);
+    ctx.lineTo(cx + base * 0.62, cy + base * 0.62);
+    ctx.strokeStyle = palette.primary;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function Orb({ state }: { state: OrbState }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let frame = 0;
+    const start = performance.now();
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const width = canvas.clientWidth || 320;
+      const height = canvas.clientHeight || 320;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    resize();
+
+    const tick = (now: number) => {
+      const time = reduceMotion ? 0 : (now - start) / 1000;
+      render(canvas, state, time);
+      if (!reduceMotion) {
+        frame = requestAnimationFrame(tick);
+      }
+    };
+
+    tick(start);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [state]);
+
+  return <canvas ref={canvasRef} className="orb-canvas" aria-hidden="true" />;
+}

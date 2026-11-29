@@ -236,6 +236,7 @@ class HermesLLMStream(llm.LLMStream):
         self._cancelled = False
         self._running_tools: set[str] = set()
         self._tool_started: dict[str, float] = {}
+        self._tool_labels: dict[str, str] = {}
         self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
 
     async def _run(self) -> None:
@@ -349,6 +350,7 @@ class HermesLLMStream(llm.LLMStream):
         tool_id = str(payload.get("toolCallId") or payload.get("tool") or "tool")
         if status == "completed":
             started_at = self._tool_started.pop(tool_id, None)
+            label = self._tool_labels.pop(tool_id, payload.get("label"))
             self._running_tools.discard(tool_id)
             if started_at is not None:
                 self._hermes.emit(
@@ -356,6 +358,7 @@ class HermesLLMStream(llm.LLMStream):
                     {
                         **payload,
                         "toolCallId": tool_id,
+                        "label": label,
                         "duration_ms": round((time.monotonic() - started_at) * 1000),
                     },
                 )
@@ -366,6 +369,9 @@ class HermesLLMStream(llm.LLMStream):
             return
         self._running_tools.add(tool_id)
         self._tool_started.setdefault(tool_id, time.monotonic())
+        label = payload.get("label")
+        if isinstance(label, str) and label:
+            self._tool_labels[tool_id] = label
         if self._cancelled or self._content_started:
             return
         now = time.monotonic()

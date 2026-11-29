@@ -15,6 +15,8 @@ uv sync
 uv run python -m livekit.agents download-files
 ./run.sh console
 ./run.sh dev
+./run.sh ui
+cd frontend && npm install && npm run dev
 uv run pytest
 uvx ruff check .
 ```
@@ -47,6 +49,13 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   LiveKit `readkey` loop and toggles `session.input.set_audio_enabled(...)`.
 - `src/maya_agent/latency.py`: structured turn latency logging from session and
   LLM events.
+- `src/maya_agent/ui_bridge.py`: publishes ephemeral state, transcript, tool and
+  approval events to the local web UI over a LiveKit data channel and
+  participant attributes. Handles `set_mic` from the browser.
+- `src/maya_agent/ui_server.py`: local-only `aiohttp` server that mints LiveKit
+  tokens, dispatches the `maya` agent, serves the built frontend, and exposes a
+  health endpoint. Never expose the Hermes or ElevenLabs keys to the browser.
+- `frontend/`: React + Vite local UI spike (orb, live transcript, tools, mic).
 - `prompts/maya.md`: ephemeral voice-format contract, resolved through
   `MAYA_PROMPT_PATH`. The persona lives in the Hermes profile's `SOUL.md`.
 
@@ -89,6 +98,11 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
 - Interrupted turns keep running in Hermes in the background, capped by
   `HERMES_MAX_BACKGROUND_TURNS`; the oldest is cancelled beyond the cap. A silent
   SSE stream is aborted after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`.
+- The local web UI is a client only: audio and ephemeral state travel through
+  LiveKit, while Hermes remains the source of truth for transcript, tools and
+  memory. Never expose Hermes/ElevenLabs keys to the browser; mint short-lived
+  LiveKit tokens in `ui_server.py`. Each UI token uses a fresh room suffix so a
+  stale room cannot block agent dispatch.
 - If Hermes is down, speak a short error and retry once. Do not fall back to a
   direct LLM.
 - `.env` is gitignored and must stay out of commits.

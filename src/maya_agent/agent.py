@@ -11,11 +11,13 @@ from livekit.plugins import silero
 
 from . import hotkeys
 from .config import PROJECT_ROOT, load_settings
+from .constants import AGENT_NAME
 from .instructions import greeting_instructions
 from .latency import attach_turn_latency_logger
 from .llm_hermes import HermesLLM
 from .session import build_agent, build_session, session_identity
 from .stt_whisper import build_whisper_stt
+from .ui_bridge import UIBridge
 
 logger = logging.getLogger("maya")
 
@@ -67,12 +69,14 @@ async def entrypoint(ctx: JobContext) -> None:
     )
 
     await session.start(agent=build_agent(settings), room=ctx.room)
+    ui_bridge = UIBridge(ctx.room, session, llm)
+    ui_bridge.attach()
     await session.generate_reply(instructions=greeting_instructions(settings.maya))
 
 
 def build_server() -> AgentServer:
     server = AgentServer(setup_fnc=prewarm)
-    server.rtc_session()(entrypoint)
+    server.rtc_session(agent_name=AGENT_NAME)(entrypoint)
     return server
 
 

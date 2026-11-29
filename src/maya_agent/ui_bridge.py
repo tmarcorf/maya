@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import logging
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from .constants import UI_DATA_TOPIC
+
+logger = logging.getLogger("maya.ui_bridge")
+
+STATE_ATTR = "maya.state"
+MIC_ATTR = "maya.mic"
+USER_SPEAKING_ATTR = "maya.user_speaking"
+
+_AGENT_STATES = {"listening", "thinking", "speaking"}
+
+
+class EventEmitter(Protocol):
+    def on(self, event: str, callback: Callable[..., Any] | None = None) -> Callable[..., Any]: ...
+
+
+class AudioInputControl(Protocol):
+    @property
+    def audio_enabled(self) -> bool: ...
+
+    def set_audio_enabled(self, enable: bool) -> None: ...
+
+
+class SessionControl(EventEmitter, Protocol):
+    input: AudioInputControl
+
+
+class ParticipantControl(Protocol):
+    def publish_data(
+        self,
+        payload: bytes | str,
+        *,
+        reliable: bool = True,
+        topic: str = "",
+    ) -> None: ...
+
+    def set_attributes(self, attributes: dict[str, str]) -> None: ...
+
+
+class RoomControl(Protocol):
+    local_participant: ParticipantControl
+
+    def on(self, event: str, callback: Callable[..., Any] | None = None) -> Callable[..., Any]: ...
+
+
+class DataPacket:
+    topic: str | None
+    data: bytes
+
+
+class UIBridge:
+    def __init__(self, room: RoomControl, session: SessionControl, llm: EventEmitter) -> None:
+        self._room = room
+        self._session = session
+        self._llm = llm
+        self._attributes: dict[str, str] = {}
+        self._agent_state = "idle"
+        self._pending: set[asyncio.Task[Any]] = set()
+
+    def attach(self) -> None:
+        self._room.on("data_received", self._on_data)
+        self._session.on("agent_state_changed", self._on_agent_state)
+        self._session.on("user_state_changed", self._on_user_state)
+        self._session.on("conversation_item_added", self._on_item_added)
+        self._llm.on("progress", self._on_progress)
+        self._llm.on("progress_done", self._on_progress_done)
+        self._llm.on("tool_completed", self._on_tool_completed)
+        self._llm.on("approval", self._on_approval)
+        self._llm.on("error", self._on_error)
+        self._llm.on("cancelled", self._on_cancelled)
+        self._llm.on("content_started", self._on_content_started)
+        self._publish_state()
+
+    def _on_agent_state(self, event: Any) -> None:
+        state = getattr(event, "new_state", None)
+        if state in _AGENT_STATES:
+            self._agent_state = state
+        elif state in {"idle", "initializing"}:
+            self._agent_state = "idle"
+        self._publish_state()
+
+    def _on_user_state(self, event: Any) -> None:
+        speaking = getattr(event, "new_state", None) == "speaking"
+        self._set_attributes({USER_SPEAKING_ATTR: "true" if speaking else "false"})
+        self._emit({"type": "user_speaking", "speaking": speaking})
+
+    def _on_item_added(self, event: Any) -> None:
+        item = getattr(event, "item", None)
+        role = getattr(item, "role", None)
+        text = (getattr(item, "raw_text_content", None) or "").strip()
+        if role not in {"user", "assistant"} or not text:
+            return
+        self._emit(
+            {
+                "type": "transcript",
+                "id": getattr(item, "id", None),
+                "role": role,
+                "text": text,
+                "final": True,
+                "interrupted": bool(getattr(item, "interrupted", False)),
+            }
+        )
+
+    def _on_progress(self, payload: dict[str, Any]) -> None:
+        self._emit(
+            {
+                "type": "tool",
+                "status": "running",
+                "tool": payload.get("tool"),
+                "label": payload.get("label"),
+            }
+        )
+
+    def _on_progress_done(self, payload: Any) -> None:
+        self._emit({"type": "tools_done"})
+
+    def _on_tool_completed(self, payload: dict[str, Any]) -> None:
+        self._emit(
+            {
+                "type": "tool",
+                "status": "completed",
+                "tool": payload.get("tool"),
+                "label": payload.get("label"),
+                "duration_ms": payload.get("duration_ms"),
+            }
+        )
+
+    def _on_approval(self, payload: dict[str, Any]) -> None:
+        self._emit(
+            {
+                "type": "approval",
+                "run_id": payload.get("run_id"),
+                "request_id": payload.get("request_id"),
+                "command": payload.get("command"),
+                "description": payload.get("description"),
+                "choices": payload.get("choices"),
+            }
+        )
+
+    def _on_error(self, event: Any) -> None:
+        error = getattr(event, "error", None)
+        self._emit(
+            {
+                "type": "error",
+                "message": str(error)[:300] if error is not None else "Erro inesperado.",
+            }
+        )
+
+    def _on_cancelled(self, payload: Any) -> None:
+        self._emit({"type": "run", "status": "background"})
+
+    def _on_content_started(self, payload: Any) -> None:
+        self._emit({"type": "run", "status": "active"})
+
+    def _on_data(self, packet: DataPacket) -> None:
+        if packet.topic != UI_DATA_TOPIC:
+            return
+        try:
+            payload = json.loads(packet.data.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            logger.debug("ignoring malformed UI packet")
+            return
+        if not isinstance(payload, dict) or payload.get("type") != "set_mic":
+            return
+        enabled = bool(payload.get("enabled", True))
+        try:
+            self._session.input.set_audio_enabled(enabled)
+        except Exception:
+            logger.debug("failed to apply UI microphone state", exc_info=True)
+            return
+        self._publish_state()
+
+    def _mic_enabled(self) -> bool:
+        try:
+            return bool(self._session.input.audio_enabled)
+        except Exception:
+            return True
+
+    def _publish_state(self) -> None:
+        mic_enabled = self._mic_enabled()
+        if self._agent_state in {"thinking", "speaking"}:
+            state = self._agent_state
+        elif not mic_enabled:
+            state = "muted"
+        else:
+            state = self._agent_state
+        self._set_attributes(
+            {
+                STATE_ATTR: state,
+                MIC_ATTR: "on" if mic_enabled else "off",
+            }
+        )
+        self._emit({"type": "state", "state": state, "mic": mic_enabled})
+
+    def _set_attributes(self, attributes: dict[str, str]) -> None:
+        self._attributes.update(attributes)
+        try:
+            result = self._room.local_participant.set_attributes(dict(self._attributes))
+        except Exception:
+            logger.debug("failed to publish UI attributes", exc_info=True)
+            return
+        self._schedule(result)
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        payload = json.dumps({"v": 1, **event}, ensure_ascii=False).encode("utf-8")
+        try:
+            result = self._room.local_participant.publish_data(
+                payload,
+                reliable=True,
+                topic=UI_DATA_TOPIC,
+            )
+        except Exception:
+            logger.debug("failed to publish UI event", exc_info=True)
+            return
+        self._schedule(result)
+
+    def _schedule(self, awaitable: Any) -> None:
+        if not inspect.isawaitable(awaitable):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if inspect.iscoroutine(awaitable):
+                awaitable.close()
+            return
+        task = loop.create_task(awaitable)
+        self._pending.add(task)
+
+        def _done(done: asyncio.Task[Any]) -> None:
+            self._pending.discard(done)
+            if done.cancelled():
+                return
+            error = done.exception()
+            if error is not None:
+                logger.warning("UI publish failed", exc_info=error)
+
+        task.add_done_callback(_done)

@@ -23,6 +23,7 @@ dependencies = [
 
 [project.scripts]
 maya-agent = "maya_agent.agent:main"
+maya-ui = "maya_agent.ui_server:main"
 
 [dependency-groups]
 dev = [

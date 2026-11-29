@@ -10,3 +10,5 @@ dist/
 build/
 *.egg-info/
 console-recordings/
+node_modules/
+frontend/dist/
