@@ -226,7 +226,7 @@ def main() -> None:
             ui_url,
             width=1280,
             height=860,
-            min_size=(960, 640),
+            min_size=(640, 360),
             background_color="#070a10",
         )
         webview.start(gui="qt")

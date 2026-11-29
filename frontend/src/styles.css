@@ -638,7 +638,7 @@ button:disabled {
   color: var(--accent);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 700px) {
   html,
   body,
   #root {
@@ -668,6 +668,62 @@ button:disabled {
 
   .transcript-panel {
     min-height: 220px;
+  }
+}
+
+@media (max-height: 620px) and (min-width: 701px) {
+  .app {
+    padding: 14px clamp(14px, 2vw, 24px) 18px;
+    gap: 14px;
+  }
+
+  .stage {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 14px;
+  }
+
+  .hero {
+    padding: 16px;
+    gap: 10px;
+  }
+
+  .orb-shell {
+    width: min(42vh, 230px);
+  }
+
+  .hero-copy h1 {
+    margin-bottom: 4px;
+    font-size: 24px;
+  }
+
+  .hero-copy p {
+    font-size: 13px;
+  }
+
+  .controls {
+    gap: 8px;
+  }
+
+  .controls button {
+    padding: 9px 15px;
+    font-size: 13px;
+  }
+
+  .panel {
+    padding: 14px;
+  }
+
+  .panels {
+    gap: 10px;
+  }
+
+  .notices {
+    gap: 5px;
+  }
+
+  .notice {
+    padding: 6px 10px;
+    font-size: 12px;
   }
 }
 

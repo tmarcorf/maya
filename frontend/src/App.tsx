@@ -103,6 +103,33 @@ const APPROVAL_STATUS: Record<ApprovalItem["status"], string> = {
   resolved: "resolvida",
   error: "erro",
 };
+const THINKING_WORDS = [
+  "Pensando",
+  "Refletindo",
+  "Cogitando",
+  "Maquinando",
+  "Ruminando",
+  "Elucubrando",
+  "Arquitetando",
+  "Tramando",
+  "Borbulhando ideias",
+  "Tecendo a resposta",
+  "Consultando os arquivos",
+  "Organizando os pensamentos",
+  "Cruzando informações",
+  "Afinando as ideias",
+  "Destilando a resposta",
+  "Ensaiando uma resposta",
+  "Remexendo os dados",
+  "Procurando o fio da meada",
+  "Juntando as peças",
+  "Pesando as opções",
+  "Cozinhando a resposta",
+  "Lapidando a ideia",
+  "Costurando os fatos",
+  "Montando o quebra-cabeça",
+  "Alinhavando a resposta",
+];
 const ORB_STATES = new Set<OrbState>([
   "idle",
   "waiting",
@@ -130,6 +157,15 @@ const PHASE_COPY: Record<OrbState, { label: string; hint: string }> = {
 
 function isOrbState(value: unknown): value is OrbState {
   return typeof value === "string" && ORB_STATES.has(value as OrbState);
+}
+
+function pickThinkingWord(previous?: string): string {
+  if (THINKING_WORDS.length === 1) return THINKING_WORDS[0];
+  let next = THINKING_WORDS[Math.floor(Math.random() * THINKING_WORDS.length)];
+  while (next === previous) {
+    next = THINKING_WORDS[Math.floor(Math.random() * THINKING_WORDS.length)];
+  }
+  return next;
 }
 
 function createConversationId(): string {
@@ -273,6 +309,7 @@ function mergeTimeline(
 export default function App() {
   const [conversationId, setConversationId] = useState(getOrCreateConversationId);
   const [phase, setPhase] = useState<OrbState>("idle");
+  const [thinkingWord, setThinkingWord] = useState(() => pickThinkingWord());
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [agentReady, setAgentReady] = useState(false);
@@ -732,6 +769,15 @@ export default function App() {
   }, [conversationId]);
 
   useEffect(() => {
+    if (phase !== "thinking") return;
+    setThinkingWord((current) => pickThinkingWord(current));
+    const timer = window.setInterval(() => {
+      setThinkingWord((current) => pickThinkingWord(current));
+    }, 2400);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  useEffect(() => {
     if (!connected || agentReady) return;
     const timer = window.setTimeout(() => setWaitingNotice(true), 12000);
     return () => window.clearTimeout(timer);
@@ -768,7 +814,10 @@ export default function App() {
     [],
   );
 
-  const copy = PHASE_COPY[phase];
+  const copy =
+    phase === "thinking"
+      ? { label: `${thinkingWord}...`, hint: PHASE_COPY.thinking.hint }
+      : PHASE_COPY[phase];
   const statusLabel = connected || connecting ? copy.label : "Desconectada";
   const startLabel = error ? "Tentar novamente" : "Iniciar conversa";
 
