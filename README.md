@@ -145,10 +145,10 @@ turn breakdown: {"room": "...", "session_id": "...", "first_audio_ms": 842, "fir
 ## Local web UI (MVP)
 
 The local React app has an orb that mirrors Maya's state (waiting, listening,
-thinking, speaking, muted), a persistent transcript, tool activity, reconnection
-status, and a microphone toggle. It uses LiveKit for audio and a data channel
-for state; the Hermes API server remains the source of truth for tools, memory,
-and cron.
+thinking, speaking, muted), a persistent transcript, inline tool cards with
+command/status/duration, inline approvals, reconnection status, and a microphone
+toggle (`M` shortcut). It uses LiveKit for audio and a data channel for state;
+the Hermes API server remains the source of truth for tools, memory, and cron.
 
 Each conversation has a stable id stored in `localStorage`; the room is
 `MAYA_ROOM-<conversation_id>`. The token server creates the room, dispatches the
@@ -171,9 +171,29 @@ uv run python -m maya_agent.ui_server
 ```
 
 `./run.sh ui` starts the agent in `dev` mode and the UI server on
-`127.0.0.1:8787`. The UI is local-only by design. The current MVP does **not**
-include cron controls or inline approvals yet; approvals still open the local
-page at `http://127.0.0.1:8765/`. Tool history is live-only.
+`127.0.0.1:8787`. The UI is local-only by design. Approvals can be resolved
+inline; the local page at `http://127.0.0.1:8765/` remains as a fallback. The
+current MVP does **not** include cron controls yet.
+
+## Desktop launcher (packaging test)
+
+For a local desktop entry point:
+
+```bash
+./run.sh desktop
+```
+
+This opens Maya in a native Qt window, starts the UI server and agent worker,
+starts LiveKit through Docker if needed, and stops the services when the window
+closes. To add it to the application menu:
+
+```bash
+./scripts/install-desktop.sh
+```
+
+The launcher still depends on Python/uv, Hermes, Docker and the ElevenLabs key.
+It is not yet a fully standalone binary; bundling Python, Whisper models,
+LiveKit and Hermes into one installer is a separate packaging step.
 
 ## How the integration works
 
@@ -255,6 +275,7 @@ Maya registers no local tools. Hermes executes everything:
 ./run.sh console                 # console with CUDA configured
 ./run.sh dev                     # dev mode connected to LiveKit
 ./run.sh ui                      # agent dev mode + local UI server
+./run.sh desktop                 # native desktop window (starts services)
 cd frontend && npm run dev       # UI dev server (http://localhost:5173)
 uv run pytest                    # tests
 uvx ruff check .                 # lint

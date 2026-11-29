@@ -21,9 +21,13 @@ dependencies = [
     "python-dotenv==1.2.4",
 ]
 
+[project.optional-dependencies]
+desktop = ["pywebview[qt]==6.2.1"]
+
 [project.scripts]
 maya-agent = "maya_agent.agent:main"
 maya-ui = "maya_agent.ui_server:main"
+maya-desktop = "maya_agent.desktop:main"
 
 [dependency-groups]
 dev = [

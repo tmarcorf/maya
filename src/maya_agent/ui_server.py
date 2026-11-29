@@ -51,6 +51,10 @@ def hermes_api_base(settings: AppSettings) -> str:
     return base[:-3] if base.endswith("/v1") else base
 
 
+def hermes_run_approval_url(settings: AppSettings, run_id: str) -> str:
+    return f"{settings.hermes.base_url.rstrip('/')}/runs/{run_id}/approval"
+
+
 def mint_token(settings: AppSettings, identity: str, room: str | None = None) -> str:
     token = api.AccessToken(
         settings.livekit.api_key,
@@ -161,6 +165,7 @@ def build_ui_app(settings: AppSettings) -> web.Application:
         "/api/conversations/{conversation_id}/messages",
         handle_conversation_messages,
     )
+    app.router.add_post("/api/runs/{run_id}/approval", handle_run_approval)
     if FRONTEND_DIST.is_dir():
         app.router.add_get("/", handle_index)
         app.router.add_static("/", FRONTEND_DIST)
@@ -242,6 +247,51 @@ async def _proxy_session_messages(settings: AppSettings, session_id: str) -> web
     except (aiohttp.ClientError, TimeoutError):
         logger.warning("failed to load Hermes session %s", session_id, exc_info=True)
         return web.json_response({"error": "history unavailable"}, status=502)
+
+
+async def handle_run_approval(request: web.Request) -> web.Response:
+    settings: AppSettings = request.app["settings"]
+    run_id = request.match_info["run_id"]
+    if not SESSION_ID_RE.fullmatch(run_id):
+        return web.json_response({"error": "invalid run id"}, status=400)
+    try:
+        body = await request.json()
+    except (ValueError, aiohttp.ContentTypeError):
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+
+    choice = str(body.get("choice") or "")
+    if choice not in {"once", "session", "always", "deny"}:
+        return web.json_response({"error": "invalid choice"}, status=400)
+
+    payload: dict[str, object] = {"choice": choice}
+    request_id = body.get("request_id")
+    if isinstance(request_id, str) and request_id:
+        payload["request_id"] = request_id
+    generation = body.get("execution_generation")
+    if isinstance(generation, int):
+        payload["execution_generation"] = generation
+
+    timeout = aiohttp.ClientTimeout(total=15.0)
+    try:
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(
+                hermes_run_approval_url(settings, run_id),
+                json=payload,
+                headers={"Authorization": f"Bearer {settings.hermes.api_key}"},
+            ) as response,
+        ):
+            response_body = await response.read()
+            return web.Response(
+                body=response_body,
+                status=response.status,
+                content_type=response.content_type or "application/json",
+            )
+    except (aiohttp.ClientError, TimeoutError):
+        logger.warning("failed to resolve approval for run %s", run_id, exc_info=True)
+        return web.json_response({"error": "approval unavailable"}, status=502)
 
 
 async def handle_health(request: web.Request) -> web.Response:

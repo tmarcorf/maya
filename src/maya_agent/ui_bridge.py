@@ -159,6 +159,7 @@ class UIBridge:
                 "command": payload.get("command"),
                 "description": payload.get("description"),
                 "choices": payload.get("choices"),
+                "execution_generation": payload.get("execution_generation"),
             }
         )
 

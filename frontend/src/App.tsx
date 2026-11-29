@@ -10,6 +10,7 @@ type MessageItem = {
   text: string;
   at: number;
   streaming?: boolean;
+  interrupted?: boolean;
 };
 
 type ToolItem = {
@@ -22,14 +23,21 @@ type ToolItem = {
   at: number;
 };
 
-type TimelineItem = MessageItem | ToolItem;
-
-type ApprovalNotice = {
-  runId?: string;
-  requestId?: string;
+type ApprovalItem = {
+  kind: "approval";
+  id: string;
+  runId: string;
+  requestId: string;
   command?: string;
   description?: string;
+  choices: string[];
+  executionGeneration?: number;
+  status: "pending" | "resolving" | "resolved" | "error";
+  error?: string;
+  at: number;
 };
+
+type TimelineItem = MessageItem | ToolItem | ApprovalItem;
 
 type MayaEvent = {
   type: string;
@@ -51,6 +59,8 @@ type MayaEvent = {
   command?: string;
   description?: string;
   interrupted?: boolean;
+  choices?: string[];
+  execution_generation?: number;
 };
 
 type HistoryToolCall = {
@@ -81,6 +91,18 @@ type TokenResponse = {
 
 const CONVERSATION_KEY = "maya.conversation";
 const MAX_TIMELINE_ITEMS = 200;
+const APPROVAL_LABELS: Record<string, string> = {
+  once: "Aprovar uma vez",
+  session: "Aprovar nesta sessão",
+  always: "Aprovar sempre",
+  deny: "Negar",
+};
+const APPROVAL_STATUS: Record<ApprovalItem["status"], string> = {
+  pending: "pendente",
+  resolving: "enviando...",
+  resolved: "resolvida",
+  error: "erro",
+};
 const ORB_STATES = new Set<OrbState>([
   "idle",
   "waiting",
@@ -261,7 +283,6 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [background, setBackground] = useState(false);
-  const [approval, setApproval] = useState<ApprovalNotice | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
 
   const roomRef = useRef<Room | null>(null);
@@ -301,6 +322,7 @@ export default function App() {
                 id: event.id ?? crypto.randomUUID(),
                 role: event.role!,
                 text: event.text!,
+                interrupted: Boolean(event.interrupted),
                 at:
                   typeof event.timestamp === "number"
                     ? event.timestamp * 1000
@@ -364,6 +386,7 @@ export default function App() {
                     ...item,
                     text: event.text?.trim() ? event.text : item.text,
                     streaming: false,
+                    interrupted: Boolean(event.interrupted),
                   }
                 : item,
             )
@@ -424,14 +447,33 @@ export default function App() {
       case "run":
         setBackground(event.status === "background");
         break;
-      case "approval":
-        setApproval({
-          runId: event.run_id,
-          requestId: event.request_id,
-          command: event.command,
-          description: event.description,
+      case "approval": {
+        if (!event.run_id || !event.request_id) break;
+        const approvalId = `approval-${event.request_id}`;
+        const choices =
+          Array.isArray(event.choices) && event.choices.length > 0
+            ? event.choices
+            : ["once", "deny"];
+        setTimeline((current) => {
+          if (current.some((item) => item.id === approvalId)) return current;
+          return capTimeline([
+            ...current,
+            {
+              kind: "approval" as const,
+              id: approvalId,
+              runId: event.run_id!,
+              requestId: event.request_id!,
+              command: event.command,
+              description: event.description,
+              choices,
+              executionGeneration: event.execution_generation,
+              status: "pending",
+              at: Date.now(),
+            },
+          ]);
         });
         break;
+      }
       case "error":
         setError(event.message ?? "Erro inesperado.");
         setPhase("error");
@@ -576,12 +618,61 @@ export default function App() {
     }
   }, [micOn]);
 
+  const resolveApproval = useCallback(async (item: ApprovalItem, choice: string) => {
+    setTimeline((current) =>
+      current.map((entry) =>
+        entry.kind === "approval" && entry.id === item.id
+          ? { ...entry, status: "resolving", error: undefined }
+          : entry,
+      ),
+    );
+    try {
+      const response = await fetch(
+        `/api/runs/${encodeURIComponent(item.runId)}/approval`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            choice,
+            request_id: item.requestId,
+            execution_generation: item.executionGeneration,
+          }),
+        },
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: unknown;
+        };
+        const message =
+          typeof payload.error === "string"
+            ? payload.error
+            : `Falha ao resolver aprovação (${response.status}).`;
+        throw new Error(message);
+      }
+      setTimeline((current) =>
+        current.map((entry) =>
+          entry.kind === "approval" && entry.id === item.id
+            ? { ...entry, status: "resolved", error: undefined }
+            : entry,
+        ),
+      );
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setTimeline((current) =>
+        current.map((entry) =>
+          entry.kind === "approval" && entry.id === item.id
+            ? { ...entry, status: "error", error: message }
+            : entry,
+        ),
+      );
+    }
+  }, []);
+
   const startNewConversation = useCallback(async () => {
     const nextId = createConversationId();
     window.localStorage.setItem(CONVERSATION_KEY, nextId);
     setConversationId(nextId);
     setTimeline([]);
-    setApproval(null);
     setBackground(false);
     setError(null);
     setWaitingNotice(false);
@@ -596,6 +687,27 @@ export default function App() {
     setPhase("idle");
     await connect(nextId);
   }, [connect]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!connected || event.repeat) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key.toLowerCase() !== "m") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      void toggleMic();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [connected, toggleMic]);
 
   useEffect(() => {
     let cancelled = false;
@@ -689,7 +801,7 @@ export default function App() {
             {connected ? (
               <>
                 <button className={`mic-button ${micOn ? "" : "off"}`} onClick={toggleMic}>
-                  {micOn ? "Pausar microfone" : "Ativar microfone"}
+                  {micOn ? "Pausar microfone" : "Ativar microfone"} <kbd>M</kbd>
                 </button>
                 <button className="ghost-button" onClick={startNewConversation}>
                   Nova conversa
@@ -714,14 +826,6 @@ export default function App() {
             )}
             {reconnecting && <div className="notice">Reconectando à sala...</div>}
             {background && <div className="notice">Tarefa em background em execução</div>}
-            {approval && (
-              <div className="notice approval">
-                Aprovação necessária: {approval.command ?? "comando pendente"} —{" "}
-                <a href="http://127.0.0.1:8765/" target="_blank" rel="noreferrer">
-                  abrir painel
-                </a>
-              </div>
-            )}
             {error && <div className="notice error">{error}</div>}
           </div>
         </section>
@@ -741,10 +845,43 @@ export default function App() {
                   </p>
                 ) : (
                   timeline.map((item) =>
-                    item.kind === "tool" ? (
+                    item.kind === "approval" ? (
+                      <article key={item.id} className={`approval-event ${item.status}`}>
+                        <div className="approval-event-head">
+                          <span>Aprovação necessária</span>
+                          <span>{APPROVAL_STATUS[item.status]}</span>
+                        </div>
+                        {item.description && (
+                          <p className="approval-description">{item.description}</p>
+                        )}
+                        {item.command && (
+                          <code className="approval-command">{item.command}</code>
+                        )}
+                        {item.error && (
+                          <p className="approval-error">{item.error}</p>
+                        )}
+                        {item.status !== "resolved" && (
+                          <div className="approval-actions">
+                            {item.choices.map((choice) => (
+                              <button
+                                key={choice}
+                                className={`approval-button ${choice === "deny" ? "deny" : ""}`}
+                                disabled={item.status === "resolving"}
+                                onClick={() => void resolveApproval(item, choice)}
+                              >
+                                {APPROVAL_LABELS[choice] ?? choice}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </article>
+                    ) : item.kind === "tool" ? (
                       <article key={item.id} className={`tool-event ${item.status}`}>
                         <div className="tool-event-head">
-                          <span className="tool-event-name">{item.tool}</span>
+                          <span className="tool-event-name">
+                            <span className={`tool-event-dot ${item.status}`} />
+                            {item.tool}
+                          </span>
                           <span className="tool-event-state">
                             {item.status === "running"
                               ? "executando"
@@ -760,9 +897,12 @@ export default function App() {
                     ) : (
                       <article
                         key={item.id}
-                        className={`message ${item.role} ${item.streaming ? "streaming" : ""}`}
+                        className={`message ${item.role} ${item.streaming ? "streaming" : ""} ${item.interrupted ? "interrupted" : ""}`}
                       >
-                        <span>{item.role === "user" ? "Você" : "Maya"}</span>
+                        <span>
+                          {item.role === "user" ? "Você" : "Maya"}
+                          {item.interrupted ? " · interrompida" : ""}
+                        </span>
                         <p>{item.text}</p>
                       </article>
                     ),

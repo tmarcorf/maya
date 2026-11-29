@@ -10,6 +10,11 @@ if [ -x .venv/bin/python ]; then
   fi
 fi
 
+if [ "${1:-}" = "desktop" ]; then
+  shift
+  exec uv run --extra desktop python -m maya_agent.desktop "$@"
+fi
+
 if [ "${1:-}" = "ui" ]; then
   shift
   uv run python -m maya_agent.ui_server &

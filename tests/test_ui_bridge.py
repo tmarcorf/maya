@@ -263,3 +263,33 @@ def test_bridge_streams_assistant_text_before_final_item() -> None:
         event["type"] == "transcript" and event.get("text") == "Olá mundo"
         for event in events
     )
+
+
+def test_bridge_forwards_approval_with_execution_generation() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit(
+        "approval",
+        {
+            "run_id": "run-1",
+            "request_id": "req-1",
+            "command": "rm -rf /tmp/x",
+            "description": "Comando perigoso",
+            "choices": ["once", "deny"],
+            "execution_generation": 7,
+        },
+    )
+
+    assert room.local_participant.events[-1] == {
+        "v": 1,
+        "type": "approval",
+        "run_id": "run-1",
+        "request_id": "req-1",
+        "command": "rm -rf /tmp/x",
+        "description": "Comando perigoso",
+        "choices": ["once", "deny"],
+        "execution_generation": 7,
+    }

@@ -16,6 +16,7 @@ uv run python -m livekit.agents download-files
 ./run.sh console
 ./run.sh dev
 ./run.sh ui
+./run.sh desktop
 cd frontend && npm install && npm run dev
 uv run pytest
 uvx ruff check .
@@ -49,13 +50,18 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   LiveKit `readkey` loop and toggles `session.input.set_audio_enabled(...)`.
 - `src/maya_agent/latency.py`: structured turn latency logging from session and
   LLM events.
-- `src/maya_agent/ui_bridge.py`: publishes ephemeral state, transcript, tool and
-  approval events to the local web UI over a LiveKit data channel and
-  participant attributes. Handles `set_mic` from the browser.
+- `src/maya_agent/ui_bridge.py`: publishes ephemeral state, streamed assistant
+  text, inline tool and approval events to the local web UI over a LiveKit data
+  channel and participant attributes. Handles `set_mic` from the browser.
 - `src/maya_agent/ui_server.py`: local-only `aiohttp` server that mints LiveKit
-  tokens, dispatches the `maya` agent, serves the built frontend, and exposes a
-  health endpoint. Never expose the Hermes or ElevenLabs keys to the browser.
-- `frontend/`: React + Vite local UI spike (orb, live transcript, tools, mic).
+  tokens, dispatches the `maya` agent, serves the built frontend, proxies Hermes
+  history/approvals, and exposes a health endpoint. Never expose the Hermes or
+  ElevenLabs keys to the browser.
+- `src/maya_agent/desktop.py`: native window launcher (pywebview/Qt). Starts
+  LiveKit if needed, runs the UI server and agent worker, and stops them when the
+  window closes. It is a packaging test, not a standalone bundle.
+- `frontend/`: React + Vite local UI (orb, transcript, inline tools/approvals).
+- `packaging/` and `scripts/install-desktop.sh`: icon and desktop-entry install.
 - `prompts/maya.md`: ephemeral voice-format contract, resolved through
   `MAYA_PROMPT_PATH`. The persona lives in the Hermes profile's `SOUL.md`.
 
@@ -103,7 +109,8 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   memory. Never expose Hermes/ElevenLabs keys to the browser; mint short-lived
   LiveKit tokens in `ui_server.py`. Each conversation has a stable id in
   `localStorage`; the token server creates `MAYA_ROOM-<id>` and explicitly
-  dispatches the `maya` agent. The UI loads history through the UI server proxy.
+  dispatches the `maya` agent. The UI loads history and resolves approvals
+  through the UI server proxy.
 - If Hermes is down, speak a short error and retry once. Do not fall back to a
   direct LLM.
 - `.env` is gitignored and must stay out of commits.

@@ -6,6 +6,7 @@ from maya_agent.config import load_settings
 from maya_agent.ui_server import (
     conversation_room,
     hermes_api_base,
+    hermes_run_approval_url,
     livekit_http_url,
     mint_token,
     normalize_conversation_id,
@@ -44,6 +45,10 @@ def test_conversation_room_and_backend_urls() -> None:
     assert livekit_http_url("ws://127.0.0.1:7880") == "http://127.0.0.1:7880"
     assert livekit_http_url("wss://livekit.example") == "https://livekit.example"
     assert hermes_api_base(settings) == "http://127.0.0.1:8642/p/maya-voice"
+    assert (
+        hermes_run_approval_url(settings, "run-1")
+        == "http://127.0.0.1:8642/p/maya-voice/v1/runs/run-1/approval"
+    )
 
 
 def test_mint_token_grants_room_and_publish_permissions() -> None:

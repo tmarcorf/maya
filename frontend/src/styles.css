@@ -422,8 +422,32 @@ button:disabled {
 }
 
 .tool-event-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   font-size: 12px;
   font-weight: 600;
+}
+
+.tool-event-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 10px rgba(94, 234, 212, 0.65);
+}
+
+.tool-event-dot.running {
+  background: #fcd34d;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.65);
+  animation: tool-dot-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes tool-dot-pulse {
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
 }
 
 .tool-event-state {
@@ -440,7 +464,8 @@ button:disabled {
   color: var(--accent);
 }
 
-.tool-event-command {
+.tool-event-command,
+.approval-command {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -451,6 +476,102 @@ button:disabled {
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.22);
   border: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+.approval-event {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 92%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(251, 191, 36, 0.05);
+  border: 1px solid rgba(251, 191, 36, 0.22);
+}
+
+.approval-event.resolved {
+  background: rgba(94, 234, 212, 0.05);
+  border-color: rgba(94, 234, 212, 0.2);
+}
+
+.approval-event.error {
+  background: rgba(248, 113, 113, 0.05);
+  border-color: rgba(248, 113, 113, 0.24);
+}
+
+.approval-event-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: #fcd34d;
+}
+
+.approval-event.resolved .approval-event-head {
+  color: var(--accent);
+}
+
+.approval-event.error .approval-event-head {
+  color: #fca5a5;
+}
+
+.approval-description {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.approval-button {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.25);
+  color: #fcd34d;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.approval-button:hover:not(:disabled) {
+  background: rgba(251, 191, 36, 0.2);
+}
+
+.approval-button.deny {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.08);
+  border-color: rgba(248, 113, 113, 0.25);
+}
+
+.approval-error {
+  margin: 0;
+  font-size: 12px;
+  color: #fca5a5;
+}
+
+.message.interrupted span {
+  color: #fca5a5;
+}
+
+.mic-button kbd {
+  margin-left: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: var(--muted);
 }
 
 .message.streaming p::after {
@@ -555,7 +676,8 @@ button:disabled {
     transition: none !important;
   }
 
-  .message.streaming p::after {
+  .message.streaming p::after,
+  .tool-event-dot.running {
     animation: none;
   }
 }
