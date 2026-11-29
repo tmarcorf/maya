@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Room, RoomEvent, Track } from "livekit-client";
 
 import { Orb, type OrbState } from "./Orb";
+import { ToolGroup } from "./components/ToolRow";
 
 type MessageItem = {
   kind: "message";
@@ -38,6 +39,11 @@ type ApprovalItem = {
 };
 
 type TimelineItem = MessageItem | ToolItem | ApprovalItem;
+
+type RenderItem =
+  | MessageItem
+  | ApprovalItem
+  | { kind: "tool-group"; id: string; tools: ToolItem[] };
 
 type MayaEvent = {
   type: string;
@@ -128,7 +134,8 @@ const THINKING_WORDS = [
   "Lapidando a ideia",
   "Costurando os fatos",
   "Montando o quebra-cabeça",
-  "Alinhavando a resposta",
+  "Alinhando a resposta",
+  "Quebrando a cabeça",
 ];
 const ORB_STATES = new Set<OrbState>([
   "idle",
@@ -283,6 +290,23 @@ function capTimeline(items: TimelineItem[]): TimelineItem[] {
   return items.length > MAX_TIMELINE_ITEMS
     ? items.slice(-MAX_TIMELINE_ITEMS)
     : items;
+}
+
+function groupTimeline(items: TimelineItem[]): RenderItem[] {
+  const grouped: RenderItem[] = [];
+  for (const item of items) {
+    if (item.kind !== "tool") {
+      grouped.push(item);
+      continue;
+    }
+    const last = grouped[grouped.length - 1];
+    if (last?.kind === "tool-group") {
+      last.tools.push(item);
+    } else {
+      grouped.push({ kind: "tool-group", id: `group-${item.id}`, tools: [item] });
+    }
+  }
+  return grouped;
 }
 
 function mergeTimeline(
@@ -771,10 +795,6 @@ export default function App() {
   useEffect(() => {
     if (phase !== "thinking") return;
     setThinkingWord((current) => pickThinkingWord(current));
-    const timer = window.setInterval(() => {
-      setThinkingWord((current) => pickThinkingWord(current));
-    }, 2400);
-    return () => window.clearInterval(timer);
   }, [phase]);
 
   useEffect(() => {
@@ -814,6 +834,7 @@ export default function App() {
     [],
   );
 
+  const renderItems = useMemo(() => groupTimeline(timeline), [timeline]);
   const copy =
     phase === "thinking"
       ? { label: `${thinkingWord}...`, hint: PHASE_COPY.thinking.hint }
@@ -888,12 +909,12 @@ export default function App() {
                 className="transcript"
                 onScroll={updateScrollPosition}
               >
-                {timeline.length === 0 ? (
+                {renderItems.length === 0 ? (
                   <p className="empty">
                     {historyLoading ? "Carregando conversa..." : "Nada por aqui ainda."}
                   </p>
                 ) : (
-                  timeline.map((item) =>
+                  renderItems.map((item) =>
                     item.kind === "approval" ? (
                       <article key={item.id} className={`approval-event ${item.status}`}>
                         <div className="approval-event-head">
@@ -924,25 +945,8 @@ export default function App() {
                           </div>
                         )}
                       </article>
-                    ) : item.kind === "tool" ? (
-                      <article key={item.id} className={`tool-event ${item.status}`}>
-                        <div className="tool-event-head">
-                          <span className="tool-event-name">
-                            <span className={`tool-event-dot ${item.status}`} />
-                            {item.tool}
-                          </span>
-                          <span className="tool-event-state">
-                            {item.status === "running"
-                              ? "executando"
-                              : item.durationMs
-                                ? `${item.durationMs} ms`
-                                : "concluída"}
-                          </span>
-                        </div>
-                        {item.label && (
-                          <code className="tool-event-command">{item.label}</code>
-                        )}
-                      </article>
+                    ) : item.kind === "tool-group" ? (
+                      <ToolGroup key={item.id} tools={item.tools} />
                     ) : (
                       <article
                         key={item.id}
