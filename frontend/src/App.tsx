@@ -3,18 +3,26 @@ import { Room, RoomEvent, Track } from "livekit-client";
 
 import { Orb, type OrbState } from "./Orb";
 
-type TranscriptMessage = {
+type MessageItem = {
+  kind: "message";
   id: string;
   role: "user" | "assistant";
   text: string;
+  at: number;
+  streaming?: boolean;
 };
 
-type ToolRun = {
-  key: string;
+type ToolItem = {
+  kind: "tool";
+  id: string;
   tool: string;
+  label?: string;
   status: "running" | "completed";
   durationMs?: number;
+  at: number;
 };
+
+type TimelineItem = MessageItem | ToolItem;
 
 type ApprovalNotice = {
   runId?: string;
@@ -30,7 +38,10 @@ type MayaEvent = {
   id?: string;
   role?: "user" | "assistant";
   text?: string;
+  timestamp?: number;
   tool?: string;
+  toolCallId?: string;
+  emoji?: string;
   label?: string;
   status?: string;
   duration_ms?: number;
@@ -39,10 +50,54 @@ type MayaEvent = {
   request_id?: string;
   command?: string;
   description?: string;
+  interrupted?: boolean;
 };
+
+type HistoryToolCall = {
+  id?: string;
+  call_id?: string;
+  function?: { name?: string; arguments?: string };
+};
+
+type HistoryItem = {
+  id?: string | number;
+  role?: string;
+  content?: unknown;
+  timestamp?: number;
+  display_kind?: string | null;
+  tool_name?: string | null;
+  tool_call_id?: string | null;
+  tool_calls?: HistoryToolCall[];
+};
+
+type TokenResponse = {
+  url?: string;
+  token?: string;
+  room?: string;
+  conversation_id?: string;
+  session_id?: string;
+  error?: string;
+};
+
+const CONVERSATION_KEY = "maya.conversation";
+const MAX_TIMELINE_ITEMS = 200;
+const ORB_STATES = new Set<OrbState>([
+  "idle",
+  "waiting",
+  "listening",
+  "thinking",
+  "speaking",
+  "muted",
+  "error",
+  "connecting",
+]);
 
 const PHASE_COPY: Record<OrbState, { label: string; hint: string }> = {
   idle: { label: "Ociosa", hint: "Inicie uma conversa para falar com a Maya." },
+  waiting: {
+    label: "Aguardando a Maya",
+    hint: "A sala está pronta, esperando o agente entrar.",
+  },
   connecting: { label: "Conectando", hint: "Preparando o canal de voz..." },
   listening: { label: "Ouvindo", hint: "Pode falar. A Maya está te escutando." },
   thinking: { label: "Pensando", hint: "Processando seu pedido..." },
@@ -51,19 +106,172 @@ const PHASE_COPY: Record<OrbState, { label: string; hint: string }> = {
   error: { label: "Algo deu errado", hint: "Tente novamente em instantes." },
 };
 
+function isOrbState(value: unknown): value is OrbState {
+  return typeof value === "string" && ORB_STATES.has(value as OrbState);
+}
+
+function createConversationId(): string {
+  return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+}
+
+function getOrCreateConversationId(): string {
+  const saved = window.localStorage.getItem(CONVERSATION_KEY);
+  if (saved) return saved;
+  const id = createConversationId();
+  window.localStorage.setItem(CONVERSATION_KEY, id);
+  return id;
+}
+
+function extractText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object") {
+          const value = part as Record<string, unknown>;
+          if (typeof value.text === "string") return value.text;
+          if (typeof value.content === "string") return value.content;
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (content && typeof content === "object") {
+    const value = content as Record<string, unknown>;
+    if (typeof value.text === "string") return value.text;
+    if (typeof value.content === "string") return value.content;
+  }
+  return "";
+}
+
+function toolLabel(argumentsValue: unknown): string | undefined {
+  if (argumentsValue == null) return undefined;
+  let parsed: unknown = argumentsValue;
+  if (typeof argumentsValue === "string") {
+    try {
+      parsed = JSON.parse(argumentsValue);
+    } catch {
+      return argumentsValue.trim() || undefined;
+    }
+  }
+  if (parsed && typeof parsed === "object") {
+    const value = parsed as Record<string, unknown>;
+    for (const key of ["command", "query", "path", "url", "name", "title", "pattern"]) {
+      const candidate = value[key];
+      if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+    }
+    try {
+      return JSON.stringify(parsed);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function historyToTranscript(items: unknown): TimelineItem[] {
+  if (!Array.isArray(items)) return [];
+  const rows = items.filter(
+    (entry): entry is HistoryItem => Boolean(entry) && typeof entry === "object",
+  );
+  const toolResults = new Map<string, HistoryItem>();
+  rows.forEach((row) => {
+    if (row.role === "tool" && row.tool_call_id) {
+      toolResults.set(String(row.tool_call_id), row);
+    }
+  });
+
+  const timeline: TimelineItem[] = [];
+  rows.forEach((item, index) => {
+    if (item.role !== "user" && item.role !== "assistant") return;
+    const text = extractText(item.content).trim();
+    if (item.role === "user" && text === "Inicie a conversa.") return;
+    const at = typeof item.timestamp === "number" ? item.timestamp * 1000 : Date.now();
+    if (text) {
+      timeline.push({
+        kind: "message" as const,
+        id: `history-${item.id ?? index}`,
+        role: item.role,
+        text,
+        at,
+      });
+    }
+    if (item.role !== "assistant" || !Array.isArray(item.tool_calls)) return;
+    item.tool_calls.forEach((call, callIndex) => {
+      const callId = String(
+        call.id ?? call.call_id ?? `${item.id ?? index}-${callIndex}`,
+      );
+      const result = toolResults.get(callId);
+      const resultAt =
+        typeof result?.timestamp === "number"
+          ? result.timestamp * 1000
+          : at + (callIndex + 1) * 10;
+      timeline.push({
+        kind: "tool" as const,
+        id: `history-tool-${callId}`,
+        tool: call.function?.name ?? "tool",
+        label: toolLabel(call.function?.arguments),
+        status: "completed",
+        at: resultAt,
+      });
+    });
+  });
+  return timeline.sort((left, right) => left.at - right.at);
+}
+
+function capTimeline(items: TimelineItem[]): TimelineItem[] {
+  return items.length > MAX_TIMELINE_ITEMS
+    ? items.slice(-MAX_TIMELINE_ITEMS)
+    : items;
+}
+
+function mergeTimeline(
+  current: TimelineItem[],
+  incoming: TimelineItem[],
+): TimelineItem[] {
+  const seenIds = new Set(current.map((item) => item.id));
+  const seenText = new Set(
+    current
+      .filter((item): item is MessageItem => item.kind === "message")
+      .map((item) => `${item.role}:${item.text}`),
+  );
+  const extra = incoming.filter((item) => {
+    if (seenIds.has(item.id)) return false;
+    if (item.kind === "message") {
+      return !seenText.has(`${item.role}:${item.text}`);
+    }
+    return true;
+  });
+  if (extra.length === 0) return current;
+  return capTimeline([...current, ...extra]);
+}
+
 export default function App() {
+  const [conversationId, setConversationId] = useState(getOrCreateConversationId);
   const [phase, setPhase] = useState<OrbState>("idle");
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [agentReady, setAgentReady] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [waitingNotice, setWaitingNotice] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [transcript, setTranscript] = useState<TranscriptMessage[]>([]);
-  const [tools, setTools] = useState<ToolRun[]>([]);
+  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [background, setBackground] = useState(false);
   const [approval, setApproval] = useState<ApprovalNotice | null>(null);
+  const [showScrollButton, setShowScrollButton] = useState(false);
 
   const roomRef = useRef<Room | null>(null);
   const audioRef = useRef<HTMLDivElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const manualDisconnectRef = useRef(false);
+  const connectingRef = useRef(false);
+  const agentReadyRef = useRef(false);
+  const agentPhaseRef = useRef<OrbState>("idle");
+  const atBottomRef = useRef(true);
   const identity = useMemo(() => {
     const saved = window.localStorage.getItem("maya.identity");
     if (saved) return saved;
@@ -74,44 +282,128 @@ export default function App() {
   const handleEvent = useCallback((event: MayaEvent) => {
     switch (event.type) {
       case "state":
-        if (event.state) setPhase(event.state);
+        if (isOrbState(event.state)) {
+          agentPhaseRef.current = event.state;
+          setPhase(event.state);
+          setAgentReady(true);
+          agentReadyRef.current = true;
+          setWaitingNotice(false);
+          setReconnecting(false);
+        }
         if (typeof event.mic === "boolean") setMicOn(event.mic);
         break;
       case "transcript": {
         if (event.role && event.text) {
-          const message: TranscriptMessage = {
-            id: event.id ?? crypto.randomUUID(),
-            role: event.role,
-            text: event.text,
-          };
-          setTranscript((current) => {
-            if (event.id && current.some((item) => item.id === event.id)) return current;
-            return [...current, message].slice(-200);
-          });
+          setTimeline((current) =>
+            mergeTimeline(current, [
+              {
+                kind: "message" as const,
+                id: event.id ?? crypto.randomUUID(),
+                role: event.role!,
+                text: event.text!,
+                at:
+                  typeof event.timestamp === "number"
+                    ? event.timestamp * 1000
+                    : Date.now(),
+              },
+            ]),
+          );
         }
         break;
       }
-      case "tool": {
-        const tool = event.tool ?? "tool";
-        const status: ToolRun["status"] =
-          event.status === "completed" ? "completed" : "running";
-        setTools((current) => {
-          const existing = current.find((item) => item.key === tool);
-          if (!existing) {
-            return [
+      case "transcript_start": {
+        if (!event.id) break;
+        setTimeline((current) => {
+          if (current.some((item) => item.id === event.id)) return current;
+          return capTimeline([
+            ...current,
+            {
+              kind: "message" as const,
+              id: event.id!,
+              role: "assistant" as const,
+              text: "",
+              at: Date.now(),
+              streaming: true,
+            },
+          ]);
+        });
+        break;
+      }
+      case "transcript_delta": {
+        if (!event.id || !event.text) break;
+        setTimeline((current) => {
+          const index = current.findIndex((item) => item.id === event.id);
+          if (index === -1) {
+            return capTimeline([
               ...current,
               {
-                key: tool,
-                tool,
-                status,
-                durationMs: event.duration_ms,
+                kind: "message" as const,
+                id: event.id!,
+                role: "assistant" as const,
+                text: event.text!,
+                at: Date.now(),
+                streaming: true,
               },
-            ].slice(-12);
+            ]);
           }
           return current.map((item) =>
-            item.key === tool
+            item.kind === "message" && item.id === event.id
+              ? { ...item, text: item.text + event.text, streaming: true }
+              : item,
+          );
+        });
+        break;
+      }
+      case "transcript_end": {
+        if (!event.id) break;
+        setTimeline((current) =>
+          current
+            .map((item) =>
+              item.kind === "message" && item.id === event.id
+                ? {
+                    ...item,
+                    text: event.text?.trim() ? event.text : item.text,
+                    streaming: false,
+                  }
+                : item,
+            )
+            .filter((item) => item.kind !== "message" || item.text.length > 0),
+        );
+        break;
+      }
+      case "tool": {
+        const toolId = event.toolCallId
+          ? `tool-${event.toolCallId}`
+          : `tool-${event.tool ?? "tool"}`;
+        const status: ToolItem["status"] =
+          event.status === "completed" ? "completed" : "running";
+        setTimeline((current) => {
+          const existing = current.find(
+            (item) => item.kind === "tool" && item.id === toolId,
+          );
+          if (!existing) {
+            return capTimeline([
+              ...current,
+              {
+                kind: "tool" as const,
+                id: toolId,
+                tool: event.tool ?? "tool",
+                label: event.label,
+                status,
+                durationMs: event.duration_ms,
+                at:
+                  typeof event.timestamp === "number"
+                    ? event.timestamp * 1000
+                    : Date.now(),
+              },
+            ]);
+          }
+          return current.map((item) =>
+            item.kind === "tool" && item.id === toolId
               ? {
                   ...item,
+                  tool: event.tool ?? item.tool,
+                  label: event.label ?? item.label,
                   status,
                   durationMs: event.duration_ms ?? item.durationMs,
                 }
@@ -121,9 +413,11 @@ export default function App() {
         break;
       }
       case "tools_done":
-        setTools((current) =>
+        setTimeline((current) =>
           current.map((item) =>
-            item.status === "running" ? { ...item, status: "completed" } : item,
+            item.kind === "tool" && item.status === "running"
+              ? { ...item, status: "completed" }
+              : item,
           ),
         );
         break;
@@ -149,77 +443,121 @@ export default function App() {
 
   const applyAttributes = useCallback((attributes: Record<string, string> | undefined) => {
     if (!attributes) return;
-    const state = attributes["maya.state"] as OrbState | undefined;
-    if (state) setPhase(state);
+    const state = attributes["maya.state"];
+    if (isOrbState(state)) {
+      agentPhaseRef.current = state;
+      agentReadyRef.current = true;
+      setAgentReady(true);
+      setPhase(state);
+      setWaitingNotice(false);
+      setReconnecting(false);
+    }
     const mic = attributes["maya.mic"];
     if (mic) setMicOn(mic === "on");
   }, []);
 
-  const connect = useCallback(async () => {
-    if (roomRef.current || connecting) return;
-    setConnecting(true);
-    setError(null);
-    setPhase("connecting");
+  const connect = useCallback(
+    async (targetConversationId: string = conversationId) => {
+      if (roomRef.current || connectingRef.current) return;
+      connectingRef.current = true;
+      manualDisconnectRef.current = false;
+      setConnecting(true);
+      setError(null);
+      setWaitingNotice(false);
+      setReconnecting(false);
+      setAgentReady(false);
+      agentReadyRef.current = false;
+      setPhase("connecting");
 
-    try {
-      const response = await fetch("/api/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ identity }),
-      });
-      if (!response.ok) throw new Error(`Falha ao obter token (${response.status}).`);
-      const session = (await response.json()) as { url: string; token: string };
-
-      const room = new Room({ adaptiveStream: true, dynacast: true });
-      roomRef.current = room;
-
-      room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
-        if (topic && topic !== "maya.events") return;
-        try {
-          handleEvent(JSON.parse(new TextDecoder().decode(payload)) as MayaEvent);
-        } catch {
-          // Ignore malformed packets.
+      try {
+        const response = await fetch("/api/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            identity,
+            conversation_id: targetConversationId,
+          }),
+        });
+        const session = (await response.json().catch(() => ({}))) as TokenResponse;
+        if (!response.ok || !session.url || !session.token) {
+          throw new Error(session.error ?? `Falha ao obter token (${response.status}).`);
         }
-      });
-      room.on(RoomEvent.ParticipantAttributesChanged, (_changed, participant) => {
-        applyAttributes(participant.attributes);
-      });
-      room.on(RoomEvent.ParticipantConnected, (participant) => {
-        applyAttributes(participant.attributes);
-      });
-      room.on(RoomEvent.TrackSubscribed, (track) => {
-        if (track.kind !== Track.Kind.Audio) return;
-        const element = track.attach();
-        audioRef.current?.appendChild(element);
-      });
-      room.on(RoomEvent.TrackUnsubscribed, (track) => {
-        track.detach().forEach((element) => element.remove());
-      });
-      room.on(RoomEvent.Disconnected, () => {
-        setConnected(false);
-        setPhase("idle");
-      });
 
-      await room.connect(session.url, session.token);
-      await room.localParticipant.setMicrophoneEnabled(true);
-      await room.startAudio();
+        const room = new Room({ adaptiveStream: true, dynacast: true });
+        roomRef.current = room;
 
-      for (const participant of room.remoteParticipants.values()) {
-        applyAttributes(participant.attributes);
+        room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
+          if (topic && topic !== "maya.events") return;
+          try {
+            handleEvent(JSON.parse(new TextDecoder().decode(payload)) as MayaEvent);
+          } catch {
+            // Ignore malformed packets.
+          }
+        });
+        room.on(RoomEvent.ParticipantAttributesChanged, (_changed, participant) => {
+          applyAttributes(participant.attributes);
+        });
+        room.on(RoomEvent.ParticipantConnected, (participant) => {
+          applyAttributes(participant.attributes);
+        });
+        room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+          if (!participant.identity.startsWith("agent-")) return;
+          agentReadyRef.current = false;
+          setAgentReady(false);
+          setPhase("waiting");
+          setWaitingNotice(true);
+        });
+        room.on(RoomEvent.TrackSubscribed, (track) => {
+          if (track.kind !== Track.Kind.Audio) return;
+          const element = track.attach();
+          audioRef.current?.appendChild(element);
+        });
+        room.on(RoomEvent.TrackUnsubscribed, (track) => {
+          track.detach().forEach((element) => element.remove());
+        });
+        room.on(RoomEvent.Reconnecting, () => {
+          setReconnecting(true);
+          setPhase("connecting");
+        });
+        room.on(RoomEvent.Reconnected, () => {
+          setReconnecting(false);
+          setPhase(agentReadyRef.current ? agentPhaseRef.current : "waiting");
+        });
+        room.on(RoomEvent.Disconnected, () => {
+          setConnected(false);
+          setAgentReady(false);
+          agentReadyRef.current = false;
+          setPhase("idle");
+          if (manualDisconnectRef.current) {
+            manualDisconnectRef.current = false;
+            return;
+          }
+          setError("A conexão com a sala caiu. Clique em tentar novamente.");
+        });
+
+        await room.connect(session.url, session.token);
+        await room.localParticipant.setMicrophoneEnabled(true);
+        await room.startAudio();
+
+        for (const participant of room.remoteParticipants.values()) {
+          applyAttributes(participant.attributes);
+        }
+
+        setConnected(true);
+        setMicOn(true);
+        setPhase(agentReadyRef.current ? agentPhaseRef.current : "waiting");
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+        setPhase("error");
+        roomRef.current?.disconnect();
+        roomRef.current = null;
+      } finally {
+        connectingRef.current = false;
+        setConnecting(false);
       }
-
-      setConnected(true);
-      setMicOn(true);
-      setPhase("listening");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setPhase("error");
-      roomRef.current?.disconnect();
-      roomRef.current = null;
-    } finally {
-      setConnecting(false);
-    }
-  }, [applyAttributes, connecting, handleEvent, identity]);
+    },
+    [applyAttributes, conversationId, handleEvent, identity],
+  );
 
   const toggleMic = useCallback(async () => {
     const room = roomRef.current;
@@ -232,11 +570,83 @@ export default function App() {
         { reliable: true, topic: "maya.events" },
       );
       setMicOn(next);
-      setPhase(next ? "listening" : "muted");
+      setPhase(next ? agentPhaseRef.current : "muted");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }, [micOn]);
+
+  const startNewConversation = useCallback(async () => {
+    const nextId = createConversationId();
+    window.localStorage.setItem(CONVERSATION_KEY, nextId);
+    setConversationId(nextId);
+    setTimeline([]);
+    setApproval(null);
+    setBackground(false);
+    setError(null);
+    setWaitingNotice(false);
+    setAgentReady(false);
+    setShowScrollButton(false);
+    atBottomRef.current = true;
+    agentReadyRef.current = false;
+    manualDisconnectRef.current = true;
+    roomRef.current?.disconnect();
+    roomRef.current = null;
+    setConnected(false);
+    setPhase("idle");
+    await connect(nextId);
+  }, [connect]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setHistoryLoading(true);
+    fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages?limit=500`)
+      .then(async (response) => {
+        if (!response.ok) return [];
+        const payload = (await response.json()) as { data?: unknown };
+        return historyToTranscript(payload.data);
+      })
+      .catch(() => [])
+      .then((messages) => {
+        if (cancelled) return;
+        setTimeline((current) => mergeTimeline(current, messages));
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (!connected || agentReady) return;
+    const timer = window.setTimeout(() => setWaitingNotice(true), 12000);
+    return () => window.clearTimeout(timer);
+  }, [agentReady, connected]);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const element = transcriptRef.current;
+    if (!element) return;
+    element.scrollTo({ top: element.scrollHeight, behavior });
+    atBottomRef.current = true;
+    setShowScrollButton(false);
+  }, []);
+
+  const updateScrollPosition = useCallback(() => {
+    const element = transcriptRef.current;
+    if (!element) return;
+    const atBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+    atBottomRef.current = atBottom;
+    setShowScrollButton(!atBottom);
+  }, []);
+
+  useEffect(() => {
+    if (!atBottomRef.current) return;
+    scrollToBottom();
+  }, [timeline, scrollToBottom]);
+
 
   useEffect(
     () => () => {
@@ -247,6 +657,8 @@ export default function App() {
   );
 
   const copy = PHASE_COPY[phase];
+  const statusLabel = connected || connecting ? copy.label : "Desconectada";
+  const startLabel = error ? "Tentar novamente" : "Iniciar conversa";
 
   return (
     <div className="app">
@@ -257,9 +669,9 @@ export default function App() {
           <span className="brand-mark" />
           Maya
         </div>
-        <div className={`status-pill ${connected ? "online" : ""}`}>
+        <div className={`status-pill ${connected || connecting ? "online" : ""}`}>
           <span className="status-dot" />
-          {connected ? copy.label : "Desconectada"}
+          {statusLabel}
         </div>
       </header>
 
@@ -275,17 +687,32 @@ export default function App() {
 
           <div className="controls">
             {connected ? (
-              <button className={`mic-button ${micOn ? "" : "off"}`} onClick={toggleMic}>
-                {micOn ? "Pausar microfone" : "Ativar microfone"}
-              </button>
+              <>
+                <button className={`mic-button ${micOn ? "" : "off"}`} onClick={toggleMic}>
+                  {micOn ? "Pausar microfone" : "Ativar microfone"}
+                </button>
+                <button className="ghost-button" onClick={startNewConversation}>
+                  Nova conversa
+                </button>
+              </>
             ) : (
-              <button className="start-button" onClick={connect} disabled={connecting}>
-                {connecting ? "Conectando..." : "Iniciar conversa"}
+              <button
+                className="start-button"
+                onClick={() => connect()}
+                disabled={connecting}
+              >
+                {connecting ? "Conectando..." : startLabel}
               </button>
             )}
           </div>
 
           <div className="notices">
+            {connected && !agentReady && waitingNotice && (
+              <div className="notice approval">
+                A Maya ainda não entrou na sala. Verifique se o worker está rodando.
+              </div>
+            )}
+            {reconnecting && <div className="notice">Reconectando à sala...</div>}
             {background && <div className="notice">Tarefa em background em execução</div>}
             {approval && (
               <div className="notice approval">
@@ -302,40 +729,56 @@ export default function App() {
         <aside className="panels">
           <section className="panel transcript-panel">
             <h2>Conversa</h2>
-            <div className="transcript">
-              {transcript.length === 0 ? (
-                <p className="empty">Nada por aqui ainda.</p>
-              ) : (
-                transcript.map((message) => (
-                  <article key={message.id} className={`message ${message.role}`}>
-                    <span>{message.role === "user" ? "Você" : "Maya"}</span>
-                    <p>{message.text}</p>
-                  </article>
-                ))
+            <div className="transcript-wrap">
+              <div
+                ref={transcriptRef}
+                className="transcript"
+                onScroll={updateScrollPosition}
+              >
+                {timeline.length === 0 ? (
+                  <p className="empty">
+                    {historyLoading ? "Carregando conversa..." : "Nada por aqui ainda."}
+                  </p>
+                ) : (
+                  timeline.map((item) =>
+                    item.kind === "tool" ? (
+                      <article key={item.id} className={`tool-event ${item.status}`}>
+                        <div className="tool-event-head">
+                          <span className="tool-event-name">{item.tool}</span>
+                          <span className="tool-event-state">
+                            {item.status === "running"
+                              ? "executando"
+                              : item.durationMs
+                                ? `${item.durationMs} ms`
+                                : "concluída"}
+                          </span>
+                        </div>
+                        {item.label && (
+                          <code className="tool-event-command">{item.label}</code>
+                        )}
+                      </article>
+                    ) : (
+                      <article
+                        key={item.id}
+                        className={`message ${item.role} ${item.streaming ? "streaming" : ""}`}
+                      >
+                        <span>{item.role === "user" ? "Você" : "Maya"}</span>
+                        <p>{item.text}</p>
+                      </article>
+                    ),
+                  )
+                )}
+              </div>
+              {showScrollButton && (
+                <button
+                  className="scroll-bottom"
+                  onClick={() => scrollToBottom()}
+                  aria-label="Rolar para o final da conversa"
+                >
+                  ↓ Final
+                </button>
               )}
             </div>
-          </section>
-
-          <section className="panel">
-            <h2>Ferramentas</h2>
-            {tools.length === 0 ? (
-              <p className="empty">Nenhuma ferramenta em execução.</p>
-            ) : (
-              <div className="tool-list">
-                {tools.map((tool) => (
-                  <div key={tool.key} className={`tool ${tool.status}`}>
-                    <span>{tool.tool}</span>
-                    <em>
-                      {tool.status === "running"
-                        ? "executando"
-                        : tool.durationMs
-                          ? `${tool.durationMs} ms`
-                          : "concluída"}
-                    </em>
-                  </div>
-                ))}
-              </div>
-            )}
           </section>
         </aside>
       </main>

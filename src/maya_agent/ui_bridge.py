@@ -4,8 +4,10 @@ import asyncio
 import inspect
 import json
 import logging
+import time
 from collections.abc import Callable
 from typing import Any, Protocol
+from uuid import uuid4
 
 from .constants import UI_DATA_TOPIC
 
@@ -64,19 +66,24 @@ class UIBridge:
         self._attributes: dict[str, str] = {}
         self._agent_state = "idle"
         self._pending: set[asyncio.Task[Any]] = set()
+        self._stream_id: str | None = None
+        self._stream_text = ""
+        self._streamed_assistant = False
 
     def attach(self) -> None:
         self._room.on("data_received", self._on_data)
         self._session.on("agent_state_changed", self._on_agent_state)
         self._session.on("user_state_changed", self._on_user_state)
         self._session.on("conversation_item_added", self._on_item_added)
-        self._llm.on("progress", self._on_progress)
         self._llm.on("progress_done", self._on_progress_done)
+        self._llm.on("tool_started", self._on_tool_started)
         self._llm.on("tool_completed", self._on_tool_completed)
         self._llm.on("approval", self._on_approval)
         self._llm.on("error", self._on_error)
         self._llm.on("cancelled", self._on_cancelled)
         self._llm.on("content_started", self._on_content_started)
+        self._llm.on("content", self._on_content_delta)
+        self._llm.on("content_done", self._on_content_done)
         self._publish_state()
 
     def _on_agent_state(self, event: Any) -> None:
@@ -98,37 +105,47 @@ class UIBridge:
         text = (getattr(item, "raw_text_content", None) or "").strip()
         if role not in {"user", "assistant"} or not text:
             return
+        if role == "assistant" and self._streamed_assistant:
+            return
         self._emit(
             {
                 "type": "transcript",
                 "id": getattr(item, "id", None),
                 "role": role,
                 "text": text,
+                "timestamp": getattr(item, "created_at", None) or time.time(),
                 "final": True,
                 "interrupted": bool(getattr(item, "interrupted", False)),
-            }
-        )
-
-    def _on_progress(self, payload: dict[str, Any]) -> None:
-        self._emit(
-            {
-                "type": "tool",
-                "status": "running",
-                "tool": payload.get("tool"),
-                "label": payload.get("label"),
             }
         )
 
     def _on_progress_done(self, payload: Any) -> None:
         self._emit({"type": "tools_done"})
 
+    def _on_tool_started(self, payload: dict[str, Any]) -> None:
+        self._finalize_stream(interrupted=False)
+        self._emit(
+            {
+                "type": "tool",
+                "status": "running",
+                "toolCallId": payload.get("toolCallId"),
+                "tool": payload.get("tool"),
+                "label": payload.get("label"),
+                "emoji": payload.get("emoji"),
+                "timestamp": payload.get("timestamp") or time.time(),
+            }
+        )
+
     def _on_tool_completed(self, payload: dict[str, Any]) -> None:
         self._emit(
             {
                 "type": "tool",
                 "status": "completed",
+                "toolCallId": payload.get("toolCallId"),
                 "tool": payload.get("tool"),
                 "label": payload.get("label"),
+                "emoji": payload.get("emoji"),
+                "timestamp": payload.get("timestamp") or time.time(),
                 "duration_ms": payload.get("duration_ms"),
             }
         )
@@ -146,6 +163,7 @@ class UIBridge:
         )
 
     def _on_error(self, event: Any) -> None:
+        self._finalize_stream(interrupted=True)
         error = getattr(event, "error", None)
         self._emit(
             {
@@ -155,10 +173,58 @@ class UIBridge:
         )
 
     def _on_cancelled(self, payload: Any) -> None:
+        self._finalize_stream(interrupted=True)
         self._emit({"type": "run", "status": "background"})
 
+    def _start_stream(self) -> None:
+        self._stream_id = f"stream-{uuid4().hex}"
+        self._stream_text = ""
+        self._streamed_assistant = True
+        self._emit(
+            {
+                "type": "transcript_start",
+                "id": self._stream_id,
+                "role": "assistant",
+            }
+        )
+
     def _on_content_started(self, payload: Any) -> None:
+        self._finalize_stream(interrupted=True)
+        self._start_stream()
         self._emit({"type": "run", "status": "active"})
+
+    def _on_content_delta(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        text = payload.get("text")
+        if not isinstance(text, str) or not text:
+            return
+        if self._stream_id is None:
+            self._start_stream()
+        self._stream_text += text
+        self._emit(
+            {
+                "type": "transcript_delta",
+                "id": self._stream_id,
+                "text": text,
+            }
+        )
+
+    def _on_content_done(self, payload: Any) -> None:
+        self._finalize_stream(interrupted=False)
+
+    def _finalize_stream(self, *, interrupted: bool) -> None:
+        if self._stream_id is None:
+            return
+        self._emit(
+            {
+                "type": "transcript_end",
+                "id": self._stream_id,
+                "text": self._stream_text,
+                "interrupted": interrupted,
+            }
+        )
+        self._stream_id = None
 
     def _on_data(self, packet: DataPacket) -> None:
         if packet.topic != UI_DATA_TOPIC:

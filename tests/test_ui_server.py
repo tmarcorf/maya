@@ -3,8 +3,14 @@ from __future__ import annotations
 from livekit import api
 
 from maya_agent.config import load_settings
-from maya_agent.constants import AGENT_NAME
-from maya_agent.ui_server import mint_token, normalize_identity
+from maya_agent.ui_server import (
+    conversation_room,
+    hermes_api_base,
+    livekit_http_url,
+    mint_token,
+    normalize_conversation_id,
+    normalize_identity,
+)
 
 
 def _settings():
@@ -24,7 +30,23 @@ def test_normalize_identity_keeps_safe_characters() -> None:
     assert normalize_identity(None) == "maya-user"
 
 
-def test_mint_token_grants_room_and_dispatches_agent() -> None:
+def test_conversation_id_is_sanitized_or_generated() -> None:
+    assert normalize_conversation_id("abc-123") == "abc-123"
+    generated = normalize_conversation_id("not valid!")
+    assert len(generated) == 12
+    assert generated.isalnum()
+
+
+def test_conversation_room_and_backend_urls() -> None:
+    settings = _settings()
+
+    assert conversation_room(settings, "abc-123") == "maya-ui-abc-123"
+    assert livekit_http_url("ws://127.0.0.1:7880") == "http://127.0.0.1:7880"
+    assert livekit_http_url("wss://livekit.example") == "https://livekit.example"
+    assert hermes_api_base(settings) == "http://127.0.0.1:8642/p/maya-voice"
+
+
+def test_mint_token_grants_room_and_publish_permissions() -> None:
     settings = _settings()
     token = mint_token(settings, "alice")
 
@@ -40,7 +62,7 @@ def test_mint_token_grants_room_and_dispatches_agent() -> None:
     assert claims.video.can_publish is True
     assert claims.video.can_subscribe is True
     assert claims.video.can_publish_data is True
-    assert claims.room_config.agents[0].agent_name == AGENT_NAME
+    assert claims.room_config is None
 
 
 def test_mint_token_accepts_a_custom_room() -> None:

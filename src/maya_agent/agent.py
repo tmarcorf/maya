@@ -6,7 +6,7 @@ import os
 
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import AgentServer, JobContext, JobProcess
+from livekit.agents import AgentServer, JobContext, JobProcess, RoomInputOptions
 from livekit.plugins import silero
 
 from . import hotkeys
@@ -20,6 +20,8 @@ from .stt_whisper import build_whisper_stt
 from .ui_bridge import UIBridge
 
 logger = logging.getLogger("maya")
+
+AGENT_IDLE_TIMEOUT_SECONDS = 300.0
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -49,7 +51,7 @@ async def entrypoint(ctx: JobContext) -> None:
     vad = ctx.proc.userdata.get("vad") or silero.VAD.load()
     session_id, session_key = session_identity(
         ctx.room.name,
-        str(ctx.room.sid),
+        "",
         (participant.identity for participant in ctx.room.remote_participants.values()),
         settings.hermes.session_key,
     )
@@ -68,9 +70,39 @@ async def entrypoint(ctx: JobContext) -> None:
         session_id=llm.session_id if isinstance(llm, HermesLLM) else None,
     )
 
-    await session.start(agent=build_agent(settings), room=ctx.room)
+    await session.start(
+        agent=build_agent(settings),
+        room=ctx.room,
+        room_input_options=RoomInputOptions(close_on_disconnect=False),
+    )
     ui_bridge = UIBridge(ctx.room, session, llm)
     ui_bridge.attach()
+
+    idle_task: asyncio.Task[None] | None = None
+
+    async def close_after_idle() -> None:
+        await asyncio.sleep(AGENT_IDLE_TIMEOUT_SECONDS)
+        if not ctx.room.remote_participants:
+            logger.info("closing idle Maya session")
+            ctx.shutdown("idle timeout")
+
+    def on_participant_connected(_participant: object) -> None:
+        nonlocal idle_task
+        if idle_task is not None and not idle_task.done():
+            idle_task.cancel()
+        idle_task = None
+
+    def on_participant_disconnected(_participant: object) -> None:
+        nonlocal idle_task
+        if ctx.room.remote_participants:
+            return
+        if idle_task is not None and not idle_task.done():
+            idle_task.cancel()
+        idle_task = asyncio.create_task(close_after_idle(), name="maya-idle-close")
+
+    ctx.room.on("participant_connected", on_participant_connected)
+    ctx.room.on("participant_disconnected", on_participant_disconnected)
+
     await session.generate_reply(instructions=greeting_instructions(settings.maya))
 
 

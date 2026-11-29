@@ -22,11 +22,12 @@
 html,
 body,
 #root {
-  min-height: 100%;
+  height: 100%;
 }
 
 body {
   margin: 0;
+  overflow: hidden;
   background:
     radial-gradient(circle at 20% 0%, rgba(56, 189, 248, 0.10), transparent 34rem),
     radial-gradient(circle at 85% 15%, rgba(167, 139, 250, 0.08), transparent 30rem),
@@ -40,7 +41,9 @@ a {
 }
 
 .app {
-  min-height: 100vh;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
   padding: 28px clamp(20px, 4vw, 56px) 40px;
   display: flex;
   flex-direction: column;
@@ -109,6 +112,7 @@ a {
 
 .stage {
   flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.75fr);
   gap: clamp(20px, 3vw, 36px);
@@ -117,7 +121,8 @@ a {
 
 .hero {
   position: relative;
-  min-height: min(72vh, 720px);
+  min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -229,6 +234,16 @@ button:disabled {
   border-color: rgba(248, 113, 113, 0.26);
 }
 
+.ghost-button {
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text);
+  border: 1px solid var(--panel-border);
+}
+
+.ghost-button:hover {
+  background: rgba(148, 163, 184, 0.14);
+}
+
 .notices {
   display: flex;
   flex-direction: column;
@@ -263,6 +278,7 @@ button:disabled {
   flex-direction: column;
   gap: 18px;
   min-height: 0;
+  height: 100%;
 }
 
 .panel {
@@ -287,16 +303,44 @@ button:disabled {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-height: 280px;
+  min-height: 0;
+}
+
+.transcript-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }
 
 .transcript {
   flex: 1;
+  width: 100%;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
   padding-right: 4px;
+}
+
+.scroll-bottom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  padding: 8px 13px;
+  border-radius: 999px;
+  background: rgba(16, 23, 36, 0.92);
+  border: 1px solid rgba(94, 234, 212, 0.3);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px);
+}
+
+.scroll-bottom:hover {
+  background: rgba(94, 234, 212, 0.14);
 }
 
 .transcript::-webkit-scrollbar {
@@ -333,8 +377,8 @@ button:disabled {
 }
 
 .message.assistant {
-  align-self: flex-end;
-  align-items: flex-end;
+  align-self: flex-start;
+  align-items: flex-start;
 }
 
 .message.assistant p {
@@ -342,9 +386,88 @@ button:disabled {
   border-color: rgba(94, 234, 212, 0.14);
 }
 
+.message.user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
 .message.user p {
   background: rgba(96, 165, 250, 0.08);
   border-color: rgba(96, 165, 250, 0.12);
+}
+
+.tool-event {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 92%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.05);
+  border: 1px solid rgba(148, 163, 184, 0.1);
+}
+
+.tool-event.running {
+  border-color: rgba(251, 191, 36, 0.22);
+  background: rgba(251, 191, 36, 0.04);
+}
+
+.tool-event-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tool-event-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tool-event-state {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.tool-event.running .tool-event-state {
+  color: #fcd34d;
+}
+
+.tool-event.completed .tool-event-state {
+  color: var(--accent);
+}
+
+.tool-event-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+.message.streaming p::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 0.95em;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--accent);
+  animation: caret-blink 1s steps(1) infinite;
+}
+
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
 }
 
 .empty {
@@ -395,15 +518,30 @@ button:disabled {
 }
 
 @media (max-width: 900px) {
+  html,
+  body,
+  #root {
+    height: auto;
+    overflow: auto;
+  }
+
+  .app {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
   .stage {
     grid-template-columns: 1fr;
   }
 
   .hero {
+    height: auto;
     min-height: 60vh;
   }
 
   .panels {
+    height: auto;
     flex-direction: column;
   }
 
@@ -415,5 +553,9 @@ button:disabled {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+
+  .message.streaming p::after {
+    animation: none;
   }
 }

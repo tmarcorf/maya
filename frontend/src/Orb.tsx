@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 
 export type OrbState =
   | "idle"
+  | "waiting"
   | "listening"
   | "thinking"
   | "speaking"
@@ -20,6 +21,11 @@ const PALETTE: Record<OrbState, Palette> = {
     primary: "rgba(125, 211, 252, 0.42)",
     secondary: "rgba(148, 163, 184, 0.28)",
     core: "rgba(56, 189, 248, 0.10)",
+  },
+  waiting: {
+    primary: "rgba(96, 165, 250, 0.55)",
+    secondary: "rgba(148, 163, 184, 0.30)",
+    core: "rgba(96, 165, 250, 0.10)",
   },
   listening: {
     primary: "rgba(94, 234, 212, 0.72)",

@@ -122,17 +122,46 @@ def test_bridge_forwards_transcript_and_tools() -> None:
             )
         ),
     )
-    llm.emit("progress", {"tool": "terminal", "label": "Running ls"})
-    llm.emit("tool_completed", {"tool": "terminal", "duration_ms": 1200})
+    llm.emit(
+        "tool_started",
+        {
+            "tool": "terminal",
+            "toolCallId": "call-1",
+            "label": "ls -la",
+            "timestamp": 1000.0,
+        },
+    )
+    llm.emit(
+        "tool_completed",
+        {
+            "tool": "terminal",
+            "toolCallId": "call-1",
+            "label": "ls -la",
+            "timestamp": 1001.0,
+            "duration_ms": 1200,
+        },
+    )
 
     assert room.local_participant.events[-3]["type"] == "transcript"
-    assert room.local_participant.events[-2]["status"] == "running"
+    assert room.local_participant.events[-2] == {
+        "v": 1,
+        "type": "tool",
+        "status": "running",
+        "toolCallId": "call-1",
+        "tool": "terminal",
+        "label": "ls -la",
+        "emoji": None,
+        "timestamp": 1000.0,
+    }
     assert room.local_participant.events[-1] == {
         "v": 1,
         "type": "tool",
         "status": "completed",
+        "toolCallId": "call-1",
         "tool": "terminal",
-        "label": None,
+        "label": "ls -la",
+        "emoji": None,
+        "timestamp": 1001.0,
         "duration_ms": 1200,
     }
 
@@ -184,3 +213,53 @@ async def test_bridge_awaits_async_livekit_calls() -> None:
     participant = room.local_participant
     assert participant.attributes[STATE_ATTR] == "idle"
     assert participant.events[-1] == {"v": 1, "type": "state", "state": "idle", "mic": True}
+
+
+def test_bridge_streams_assistant_text_before_final_item() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit("content_started", {})
+    llm.emit("content", {"id": "hermes", "text": "Olá"})
+    llm.emit(
+        "tool_started",
+        {
+            "tool": "terminal",
+            "toolCallId": "call-1",
+            "label": "ls -la",
+            "timestamp": 1000.0,
+        },
+    )
+    llm.emit("content", {"id": "hermes", "text": " mundo"})
+    llm.emit("content_done", {"id": "hermes"})
+    session.emit(
+        "conversation_item_added",
+        SimpleNamespace(
+            item=SimpleNamespace(
+                id="final",
+                role="assistant",
+                raw_text_content="Olá mundo",
+                interrupted=False,
+            )
+        ),
+    )
+
+    events = room.local_participant.events
+    starts = [event for event in events if event["type"] == "transcript_start"]
+    deltas = [event for event in events if event["type"] == "transcript_delta"]
+    ends = [event for event in events if event["type"] == "transcript_end"]
+
+    assert len(starts) == 2
+    assert starts[0]["role"] == "assistant"
+    assert "".join(event["text"] for event in deltas) == "Olá mundo"
+    assert [event["text"] for event in ends] == ["Olá", " mundo"]
+    assert any(
+        event["type"] == "tool" and event["toolCallId"] == "call-1"
+        for event in events
+    )
+    assert not any(
+        event["type"] == "transcript" and event.get("text") == "Olá mundo"
+        for event in events
+    )

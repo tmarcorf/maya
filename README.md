@@ -142,15 +142,18 @@ turn latency: end of speech -> first agent audio: 842 ms {"room": "...", "sessio
 turn breakdown: {"room": "...", "session_id": "...", "first_audio_ms": 842, "first_token_ms": 312, "stt_ms": 210, "transcription_ms": 210, "tool_ack_ms": null, "tool_ms": null, "llm_duration_ms": 1480, "tts_ttfb_ms": 140, "e2e_ms": 842, "playback_ms": 12}
 ```
 
-## Local web UI (spike)
+## Local web UI (MVP)
 
-The first UI iteration is a local React app with an orb that mirrors Maya's state
-(muted, listening, thinking, speaking), a live transcript, tool activity, and a
-microphone toggle. It uses LiveKit for audio and a data channel for state; the
-Hermes API server remains the source of truth for tools, memory, and cron.
+The local React app has an orb that mirrors Maya's state (waiting, listening,
+thinking, speaking, muted), a persistent transcript, tool activity, reconnection
+status, and a microphone toggle. It uses LiveKit for audio and a data channel
+for state; the Hermes API server remains the source of truth for tools, memory,
+and cron.
 
-Each UI connection gets a fresh room suffix (`MAYA_ROOM-<id>`), which guarantees
-a new agent dispatch and avoids stale rooms from earlier attempts.
+Each conversation has a stable id stored in `localStorage`; the room is
+`MAYA_ROOM-<conversation_id>`. The token server creates the room, dispatches the
+agent explicitly, and the UI loads previous messages from Hermes. “Nova
+conversa” generates a new id and starts a clean room.
 
 ```bash
 docker compose up -d                 # LiveKit server
@@ -168,15 +171,15 @@ uv run python -m maya_agent.ui_server
 ```
 
 `./run.sh ui` starts the agent in `dev` mode and the UI server on
-`127.0.0.1:8787`. The UI is local-only by design. The current spike does **not**
-include history, cron controls, or inline approvals yet; approvals still open
-the local page at `http://127.0.0.1:8765/`.
+`127.0.0.1:8787`. The UI is local-only by design. The current MVP does **not**
+include cron controls or inline approvals yet; approvals still open the local
+page at `http://127.0.0.1:8765/`. Tool history is live-only.
 
 ## How the integration works
 
 - Maya sends only the user's **latest utterance** to Hermes.
-- `X-Hermes-Session-Id` is fixed per LiveKit room name (falling back to the room
-  SID): each call starts a new transcript in Hermes.
+- `X-Hermes-Session-Id` is fixed per LiveKit room name: each conversation maps
+  to one Hermes transcript.
 - `X-Hermes-Session-Key` scopes the user's long-term memory and is derived from
   the remote participant identity, falling back to `HERMES_SESSION_KEY`.
 - Hermes owns the transcript, tools, and memory; Maya registers no local tools.

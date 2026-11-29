@@ -101,8 +101,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
 - The local web UI is a client only: audio and ephemeral state travel through
   LiveKit, while Hermes remains the source of truth for transcript, tools and
   memory. Never expose Hermes/ElevenLabs keys to the browser; mint short-lived
-  LiveKit tokens in `ui_server.py`. Each UI token uses a fresh room suffix so a
-  stale room cannot block agent dispatch.
+  LiveKit tokens in `ui_server.py`. Each conversation has a stable id in
+  `localStorage`; the token server creates `MAYA_ROOM-<id>` and explicitly
+  dispatches the `maya` agent. The UI loads history through the UI server proxy.
 - If Hermes is down, speak a short error and retry once. Do not fall back to a
   direct LLM.
 - `.env` is gitignored and must stay out of commits.
