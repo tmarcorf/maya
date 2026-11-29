@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Room, RoomEvent, Track } from "livekit-client";
 
 import { Orb, type OrbState } from "./Orb";
+import { CopyButton } from "./components/CopyButton";
 import { ToolGroup } from "./components/ToolRow";
 
 type MessageItem = {
@@ -21,6 +22,8 @@ type ToolItem = {
   label?: string;
   status: "running" | "completed";
   durationMs?: number;
+  output?: string;
+  error?: boolean;
   at: number;
 };
 
@@ -34,6 +37,7 @@ type ApprovalItem = {
   choices: string[];
   executionGeneration?: number;
   status: "pending" | "resolving" | "resolved" | "error";
+  choice?: string;
   error?: string;
   at: number;
 };
@@ -109,6 +113,11 @@ const APPROVAL_STATUS: Record<ApprovalItem["status"], string> = {
   resolved: "resolvida",
   error: "erro",
 };
+
+function approvalStatusText(item: ApprovalItem): string {
+  if (item.status !== "resolved") return APPROVAL_STATUS[item.status];
+  return item.choice === "deny" ? "negada" : "aprovada";
+}
 const THINKING_WORDS = [
   "Pensando",
   "Refletindo",
@@ -236,6 +245,34 @@ function toolLabel(argumentsValue: unknown): string | undefined {
   return undefined;
 }
 
+function extractToolResult(content: unknown): { output?: string; error: boolean } {
+  const raw = extractText(content).trim();
+  if (!raw) return { error: false };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object") {
+      const value = parsed as Record<string, unknown>;
+      const output =
+        typeof value.output === "string"
+          ? value.output
+          : typeof value.error === "string"
+            ? value.error
+            : "";
+      const exitCode = typeof value.exit_code === "number" ? value.exit_code : null;
+      const failed =
+        Boolean(value.error) || (exitCode !== null && exitCode !== 0);
+      const trimmed = output.trim();
+      return {
+        output: trimmed ? trimmed.slice(0, 4000) : undefined,
+        error: failed,
+      };
+    }
+  } catch {
+    // The result is plain text, not the usual JSON envelope.
+  }
+  return { output: raw.slice(0, 4000), error: false };
+}
+
 function historyToTranscript(items: unknown): TimelineItem[] {
   if (!Array.isArray(items)) return [];
   const rows = items.filter(
@@ -273,12 +310,15 @@ function historyToTranscript(items: unknown): TimelineItem[] {
         typeof result?.timestamp === "number"
           ? result.timestamp * 1000
           : at + (callIndex + 1) * 10;
+      const resultData = result ? extractToolResult(result.content) : { error: false };
       timeline.push({
         kind: "tool" as const,
         id: `history-tool-${callId}`,
         tool: call.function?.name ?? "tool",
         label: toolLabel(call.function?.arguments),
         status: "completed",
+        output: resultData.output,
+        error: resultData.error,
         at: resultAt,
       });
     });
@@ -713,7 +753,7 @@ export default function App() {
       setTimeline((current) =>
         current.map((entry) =>
           entry.kind === "approval" && entry.id === item.id
-            ? { ...entry, status: "resolved", error: undefined }
+            ? { ...entry, status: "resolved", choice, error: undefined }
             : entry,
         ),
       );
@@ -908,6 +948,9 @@ export default function App() {
                 ref={transcriptRef}
                 className="transcript"
                 onScroll={updateScrollPosition}
+                role="log"
+                aria-live="polite"
+                aria-label="Conversa"
               >
                 {renderItems.length === 0 ? (
                   <p className="empty">
@@ -919,7 +962,7 @@ export default function App() {
                       <article key={item.id} className={`approval-event ${item.status}`}>
                         <div className="approval-event-head">
                           <span>Aprovação necessária</span>
-                          <span>{APPROVAL_STATUS[item.status]}</span>
+                          <span>{approvalStatusText(item)}</span>
                         </div>
                         {item.description && (
                           <p className="approval-description">{item.description}</p>
@@ -952,9 +995,10 @@ export default function App() {
                         key={item.id}
                         className={`message ${item.role} ${item.streaming ? "streaming" : ""} ${item.interrupted ? "interrupted" : ""}`}
                       >
-                        <span>
+                        <span className="message-label">
                           {item.role === "user" ? "Você" : "Maya"}
                           {item.interrupted ? " · interrompida" : ""}
+                          <CopyButton text={item.text} />
                         </span>
                         <p>{item.text}</p>
                       </article>
