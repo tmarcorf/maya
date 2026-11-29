@@ -328,7 +328,7 @@ class HermesLLMStream(llm.LLMStream):
         try:
             self._event_ch.send_nowait(chunk)
         except Exception:
-            logger.debug("Hermes stream consumer is gone", exc_info=True)
+            logger.debug("Hermes stream consumer is gone; dropping chunk")
 
 
 def build_hermes_llm(
