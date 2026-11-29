@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from .constants import DEFAULT_ROOM
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 LANGUAGE_NAMES = {
@@ -69,12 +71,29 @@ class TurnSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class LiveKitSettings:
+    url: str
+    api_key: str
+    api_secret: str
+    room: str
+    token_ttl_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class UISettings:
+    host: str
+    port: int
+
+
+@dataclass(frozen=True, slots=True)
 class AppSettings:
     maya: MayaSettings
     whisper: WhisperSettings
     hermes: HermesSettings
     elevenlabs: ElevenLabsSettings
     turn: TurnSettings
+    livekit: LiveKitSettings
+    ui: UISettings
 
 
 def _env(env: Mapping[str, str], name: str, default: str = "") -> str:
@@ -229,6 +248,31 @@ def _load_elevenlabs_settings(env: Mapping[str, str]) -> ElevenLabsSettings:
     )
 
 
+def _load_livekit_settings(env: Mapping[str, str]) -> LiveKitSettings:
+    token_ttl_seconds = _env_int(env, "MAYA_TOKEN_TTL_SECONDS", 3600)
+    if not 60 <= token_ttl_seconds <= 86400:
+        raise ValueError("MAYA_TOKEN_TTL_SECONDS must be between 60 and 86400")
+
+    return LiveKitSettings(
+        url=_env(env, "LIVEKIT_URL", "ws://127.0.0.1:7880") or "ws://127.0.0.1:7880",
+        api_key=_env(env, "LIVEKIT_API_KEY", "devkey") or "devkey",
+        api_secret=_env(env, "LIVEKIT_API_SECRET", "secret") or "secret",
+        room=_env(env, "MAYA_ROOM", DEFAULT_ROOM) or DEFAULT_ROOM,
+        token_ttl_seconds=token_ttl_seconds,
+    )
+
+
+def _load_ui_settings(env: Mapping[str, str]) -> UISettings:
+    port = _env_int(env, "MAYA_UI_PORT", 8787)
+    if not 1 <= port <= 65535:
+        raise ValueError("MAYA_UI_PORT must be between 1 and 65535")
+
+    return UISettings(
+        host=_env(env, "MAYA_UI_HOST", "127.0.0.1") or "127.0.0.1",
+        port=port,
+    )
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
     source = os.environ if env is None else env
     language = _normalize_language(_env(source, "MAYA_LANGUAGE", "pt-BR") or "pt-BR")
@@ -242,4 +286,6 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         hermes=_load_hermes_settings(source),
         elevenlabs=_load_elevenlabs_settings(source),
         turn=_load_turn_settings(source),
+        livekit=_load_livekit_settings(source),
+        ui=_load_ui_settings(source),
     )

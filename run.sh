@@ -10,4 +10,18 @@ if [ -x .venv/bin/python ]; then
   fi
 fi
 
+if [ "${1:-}" = "desktop" ]; then
+  shift
+  exec uv run --extra desktop python -m maya_agent.desktop "$@"
+fi
+
+if [ "${1:-}" = "ui" ]; then
+  shift
+  uv run python -m maya_agent.ui_server &
+  UI_PID=$!
+  trap 'kill "$UI_PID" 2>/dev/null || true' EXIT INT TERM
+  uv run python -m maya_agent dev "$@"
+  exit $?
+fi
+
 exec uv run python -m maya_agent "$@"

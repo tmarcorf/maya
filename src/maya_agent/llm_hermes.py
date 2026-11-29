@@ -236,6 +236,8 @@ class HermesLLMStream(llm.LLMStream):
         self._cancelled = False
         self._running_tools: set[str] = set()
         self._tool_started: dict[str, float] = {}
+        self._tool_labels: dict[str, str] = {}
+        self._tool_emoji: dict[str, str] = {}
         self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
 
     async def _run(self) -> None:
@@ -259,6 +261,8 @@ class HermesLLMStream(llm.LLMStream):
             self._hermes._settings.timeout_seconds,
         ) as lines:
             await self._consume(iter_sse_lines(lines))
+        if not self._cancelled:
+            self._hermes.emit("content_done", {"id": self._chunk_id})
         if self._final_usage is not None:
             self._send(llm.ChatChunk(id=self._chunk_id, usage=self._final_usage))
 
@@ -329,6 +333,11 @@ class HermesLLMStream(llm.LLMStream):
                         self._content_started = True
                         if not self._cancelled:
                             self._hermes.emit("content_started", {})
+                    if not self._cancelled:
+                        self._hermes.emit(
+                            "content",
+                            {"id": self._chunk_id, "text": content},
+                        )
                     self._send(
                         llm.ChatChunk(
                             id=self._chunk_id,
@@ -349,6 +358,8 @@ class HermesLLMStream(llm.LLMStream):
         tool_id = str(payload.get("toolCallId") or payload.get("tool") or "tool")
         if status == "completed":
             started_at = self._tool_started.pop(tool_id, None)
+            label = self._tool_labels.pop(tool_id, payload.get("label"))
+            emoji = self._tool_emoji.pop(tool_id, payload.get("emoji"))
             self._running_tools.discard(tool_id)
             if started_at is not None:
                 self._hermes.emit(
@@ -356,6 +367,9 @@ class HermesLLMStream(llm.LLMStream):
                     {
                         **payload,
                         "toolCallId": tool_id,
+                        "label": label,
+                        "emoji": emoji,
+                        "timestamp": time.time(),
                         "duration_ms": round((time.monotonic() - started_at) * 1000),
                     },
                 )
@@ -364,8 +378,26 @@ class HermesLLMStream(llm.LLMStream):
             return
         if status != "running":
             return
+        is_new = tool_id not in self._tool_started
         self._running_tools.add(tool_id)
         self._tool_started.setdefault(tool_id, time.monotonic())
+        label = payload.get("label")
+        if isinstance(label, str) and label:
+            self._tool_labels[tool_id] = label
+        emoji = payload.get("emoji")
+        if isinstance(emoji, str) and emoji:
+            self._tool_emoji[tool_id] = emoji
+        if is_new and not self._cancelled:
+            self._hermes.emit(
+                "tool_started",
+                {
+                    **payload,
+                    "toolCallId": tool_id,
+                    "label": label,
+                    "emoji": emoji,
+                    "timestamp": time.time(),
+                },
+            )
         if self._cancelled or self._content_started:
             return
         now = time.monotonic()

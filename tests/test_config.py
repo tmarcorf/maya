@@ -39,6 +39,41 @@ def test_defaults() -> None:
     assert settings.turn.endpointing_mode == "fixed"
     assert settings.turn.min_endpointing_delay == 0.3
     assert settings.turn.max_endpointing_delay == 2.5
+    assert settings.livekit.url == "ws://127.0.0.1:7880"
+    assert settings.livekit.api_key == "devkey"
+    assert settings.livekit.api_secret == "secret"
+    assert settings.livekit.room == "maya-ui"
+    assert settings.livekit.token_ttl_seconds == 3600
+    assert settings.ui.host == "127.0.0.1"
+    assert settings.ui.port == 8787
+
+
+def test_livekit_and_ui_can_be_overridden() -> None:
+    settings = load_settings(
+        {
+            **BASE_ENV,
+            "LIVEKIT_URL": "wss://livekit.example",
+            "LIVEKIT_API_KEY": "key",
+            "LIVEKIT_API_SECRET": "secret-value",
+            "MAYA_ROOM": "sala-1",
+            "MAYA_TOKEN_TTL_SECONDS": "600",
+            "MAYA_UI_HOST": "0.0.0.0",
+            "MAYA_UI_PORT": "9000",
+        }
+    )
+
+    assert settings.livekit.url == "wss://livekit.example"
+    assert settings.livekit.room == "sala-1"
+    assert settings.livekit.token_ttl_seconds == 600
+    assert settings.ui.host == "0.0.0.0"
+    assert settings.ui.port == 9000
+
+
+def test_ui_values_are_validated() -> None:
+    with pytest.raises(ValueError, match="MAYA_UI_PORT"):
+        load_settings({**BASE_ENV, "MAYA_UI_PORT": "0"})
+    with pytest.raises(ValueError, match="MAYA_TOKEN_TTL_SECONDS"):
+        load_settings({**BASE_ENV, "MAYA_TOKEN_TTL_SECONDS": "5"})
 
 
 def test_language_is_normalized() -> None:

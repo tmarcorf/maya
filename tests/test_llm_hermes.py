@@ -160,8 +160,12 @@ async def test_stream_forwards_content_progress_and_approval() -> None:
     )
     progress: list[dict] = []
     approvals: list[dict] = []
+    content_events: list[dict] = []
+    content_done: list[dict] = []
     hermes.on("progress", progress.append)
     hermes.on("approval", approvals.append)
+    hermes.on("content", content_events.append)
+    hermes.on("content_done", content_done.append)
 
     ctx = llm.ChatContext()
     ctx.add_message(role="system", content="Formato de voz.")
@@ -187,6 +191,8 @@ async def test_stream_forwards_content_progress_and_approval() -> None:
     assert stream._retry_on_chunk_sent is False
     assert progress and progress[0]["tool"] == "terminal"
     assert approvals == [{"run_id": "run-1", "request_id": "req-1", "choices": ["once", "deny"]}]
+    assert "".join(event["text"] for event in content_events) == "Olá mundo"
+    assert content_done
     assert requests[0].payload["messages"] == [
         {"role": "system", "content": "Formato de voz."},
         {"role": "user", "content": "fala atual"},
@@ -269,7 +275,9 @@ async def test_progress_after_content_is_ignored() -> None:
         stream=fake_stream,
     )
     progress: list[dict] = []
+    started: list[dict] = []
     hermes.on("progress", progress.append)
+    hermes.on("tool_started", started.append)
     ctx = llm.ChatContext()
     ctx.add_message(role="user", content="oi")
     stream = hermes.chat(
@@ -286,6 +294,7 @@ async def test_progress_after_content_is_ignored() -> None:
 
     assert text == "Olá"
     assert progress == []
+    assert started and started[0]["tool"] == "terminal"
 
 
 async def test_tool_completion_emits_progress_done() -> None:
@@ -316,9 +325,11 @@ async def test_tool_completion_emits_progress_done() -> None:
     )
     progress: list[dict] = []
     done: list[dict] = []
+    started: list[dict] = []
     completed: list[dict] = []
     hermes.on("progress", progress.append)
     hermes.on("progress_done", done.append)
+    hermes.on("tool_started", started.append)
     hermes.on("tool_completed", completed.append)
     ctx = llm.ChatContext()
     ctx.add_message(role="user", content="oi")
@@ -331,6 +342,7 @@ async def test_tool_completion_emits_progress_done() -> None:
 
     assert len(progress) == 1
     assert done == [{}]
+    assert started[0]["toolCallId"] == "call-1"
     assert completed[0]["toolCallId"] == "call-1"
     assert isinstance(completed[0]["duration_ms"], int)
 
