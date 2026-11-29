@@ -1,5 +1,8 @@
 # Maya
 
+<img width="150" height="150" alt="image" src="https://github.com/user-attachments/assets/6e8b07d9-30a4-4360-bc4d-407e2e310cd0" />
+
+
 Maya is the realtime voice layer. The brain — LLM, tools, memory, skills, and
 cron — lives in [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 Maya handles VAD, STT, turn-taking, barge-in, and TTS; Hermes receives text and
