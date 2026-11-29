@@ -14,7 +14,7 @@ from .config import PROJECT_ROOT, load_settings
 from .instructions import greeting_instructions
 from .latency import attach_turn_latency_logger
 from .llm_hermes import HermesLLM
-from .session import build_agent, build_session
+from .session import build_agent, build_session, session_identity
 from .stt_whisper import build_whisper_stt
 
 logger = logging.getLogger("maya")
@@ -45,7 +45,18 @@ async def entrypoint(ctx: JobContext) -> None:
     )
 
     vad = ctx.proc.userdata.get("vad") or silero.VAD.load()
-    session = build_session(settings, vad, session_id=str(ctx.room.sid))
+    session_id, session_key = session_identity(
+        ctx.room.name,
+        str(ctx.room.sid),
+        (participant.identity for participant in ctx.room.remote_participants.values()),
+        settings.hermes.session_key,
+    )
+    session = build_session(
+        settings,
+        vad,
+        session_id=session_id,
+        session_key=session_key,
+    )
     hotkeys.register(session, asyncio.get_running_loop())
     llm = session.llm
     attach_turn_latency_logger(

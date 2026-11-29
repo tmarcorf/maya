@@ -130,18 +130,21 @@ uv run python -m livekit.agents download-files
 `run.sh` exposes the pip-installed CUDA libraries on `LD_LIBRARY_PATH`. Without
 it, Whisper may fall back to CPU.
 
-In the console, each turn produces a line like:
+In the console, each turn produces a first-audio line followed by a breakdown
+with the remaining stages:
 
 ```text
-turn latency: end of speech -> first agent audio: 842 ms {"room": "...", "session_id": "...", "first_audio_ms": 842, "first_token_ms": 312, "tool_ack_ms": null}
+turn latency: end of speech -> first agent audio: 842 ms {"room": "...", "session_id": "...", "first_audio_ms": 842, "first_token_ms": 312, "stt_ms": 210, "tool_ack_ms": null, "tool_ms": null, "llm_duration_ms": 1480, "tts_ttfb_ms": 140}
+turn breakdown: {"room": "...", "session_id": "...", "first_audio_ms": 842, "first_token_ms": 312, "stt_ms": 210, "transcription_ms": 210, "tool_ack_ms": null, "tool_ms": null, "llm_duration_ms": 1480, "tts_ttfb_ms": 140, "e2e_ms": 842, "playback_ms": 12}
 ```
 
 ## How the integration works
 
 - Maya sends only the user's **latest utterance** to Hermes.
-- `X-Hermes-Session-Id` is fixed per LiveKit room: each call starts a new
-  transcript in Hermes.
-- `X-Hermes-Session-Key` scopes the user's long-term memory.
+- `X-Hermes-Session-Id` is fixed per LiveKit room name (falling back to the room
+  SID): each call starts a new transcript in Hermes.
+- `X-Hermes-Session-Key` scopes the user's long-term memory and is derived from
+  the remote participant identity, falling back to `HERMES_SESSION_KEY`.
 - Hermes owns the transcript, tools, and memory; Maya registers no local tools.
 - `hermes.tool.progress` events become short progress phrases via
   `session.say(..., add_to_chat_ctx=False)`.

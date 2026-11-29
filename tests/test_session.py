@@ -4,8 +4,22 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+from livekit.agents import APIConnectionError, APIStatusError
+
 from maya_agent.config import TurnSettings, load_settings
-from maya_agent.session import attach_hermes_handlers, build_agent, build_turn_handling
+from maya_agent.session import (
+    AUTH_ERROR_PHRASE,
+    BUSY_ERROR_PHRASE,
+    ERROR_PHRASE,
+    TIMEOUT_ERROR_PHRASE,
+    UNAVAILABLE_ERROR_PHRASE,
+    attach_hermes_handlers,
+    build_agent,
+    build_turn_handling,
+    error_phrase,
+    session_identity,
+)
 
 
 def test_build_turn_handling_wires_settings() -> None:
@@ -44,6 +58,35 @@ def test_build_agent_has_no_local_tools(tmp_path) -> None:
     agent = build_agent(_settings(tmp_path))
 
     assert agent.tools == []
+
+
+def test_session_identity_prefers_room_name_and_remote_user() -> None:
+    assert session_identity("room-1", "sid-1", ["alice", "bob"], "fallback") == (
+        "room-1",
+        "alice",
+    )
+
+
+def test_session_identity_falls_back_to_sid_and_default_key() -> None:
+    assert session_identity("", "sid-1", [], "fallback") == ("sid-1", "fallback")
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (APIStatusError("unauthorized", status_code=401), AUTH_ERROR_PHRASE),
+        (APIStatusError("rate limited", status_code=429), BUSY_ERROR_PHRASE),
+        (APIStatusError("unavailable", status_code=503), UNAVAILABLE_ERROR_PHRASE),
+        (APIStatusError("request timeout", status_code=408), TIMEOUT_ERROR_PHRASE),
+        (APIConnectionError("Hermes stream idle for 60s"), TIMEOUT_ERROR_PHRASE),
+        (APIConnectionError("Hermes request timed out"), TIMEOUT_ERROR_PHRASE),
+        (APIConnectionError("connection refused"), UNAVAILABLE_ERROR_PHRASE),
+        (ValueError("boom"), ERROR_PHRASE),
+        (None, ERROR_PHRASE),
+    ],
+)
+def test_error_phrase_matches_the_failure(error: BaseException | None, expected: str) -> None:
+    assert error_phrase(error) == expected
 
 
 class FakeEmitter:
@@ -123,6 +166,23 @@ def test_attach_hermes_handlers_speaks_only_terminal_errors() -> None:
 
     assert len(session.spoken) == 1
     assert session.spoken[0][0].startswith("Tive um problema")
+
+
+def test_attach_hermes_handlers_speaks_specific_errors() -> None:
+    hermes = FakeEmitter()
+    session = FakeSession()
+    broker = FakeBroker()
+    attach_hermes_handlers(session, hermes, broker)  # type: ignore[arg-type]
+
+    hermes.emit(
+        "error",
+        SimpleNamespace(
+            recoverable=False,
+            error=APIStatusError("unauthorized", status_code=401),
+        ),
+    )
+
+    assert session.spoken[0][0] == AUTH_ERROR_PHRASE
 
 
 async def test_content_started_interrupts_progress_speech(monkeypatch) -> None:
