@@ -112,7 +112,8 @@ class HermesLLM(llm.LLM):
         self._session_id = session_id
         self._voice_instruction = voice_instruction
         self._stream = stream or aiohttp_stream
-        self._background_tasks: set[asyncio.Task[None]] = set()
+        self._background_tasks: dict[asyncio.Task[None], None] = {}
+        self._max_background_turns = settings.max_background_turns
 
     async def aclose(self) -> None:
         for task in tuple(self._background_tasks):
@@ -120,11 +121,28 @@ class HermesLLM(llm.LLM):
         self._background_tasks.clear()
         await super().aclose()
 
+    @property
+    def active_background_turns(self) -> int:
+        return len(self._background_tasks)
+
     def track_background(self, task: asyncio.Task[None]) -> None:
-        self._background_tasks.add(task)
+        while len(self._background_tasks) >= self._max_background_turns:
+            oldest = next(iter(self._background_tasks))
+            logger.warning(
+                "cancelling oldest Hermes background turn; limit=%d",
+                self._max_background_turns,
+            )
+            self._background_tasks.pop(oldest, None)
+            oldest.cancel()
+
+        self._background_tasks[task] = None
+        logger.debug(
+            "tracking Hermes background turn (%d active)",
+            len(self._background_tasks),
+        )
 
         def _done(done: asyncio.Task[None]) -> None:
-            self._background_tasks.discard(done)
+            self._background_tasks.pop(done, None)
             if done.cancelled():
                 return
             error = done.exception()
@@ -204,6 +222,7 @@ class HermesLLMStream(llm.LLMStream):
         self._content_started = False
         self._cancelled = False
         self._running_tools: set[str] = set()
+        self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
 
     async def _run(self) -> None:
         request = self._hermes.build_request(self._chat_ctx)
@@ -232,7 +251,19 @@ class HermesLLMStream(llm.LLMStream):
     async def _consume(self, lines: AsyncIterable[bytes]) -> None:
         event = "message"
         data_lines: list[str] = []
-        async for raw_line in lines:
+        iterator = lines.__aiter__()
+        while True:
+            try:
+                async with asyncio.timeout(self._idle_timeout):
+                    raw_line = await anext(iterator)
+            except StopAsyncIteration:
+                break
+            except TimeoutError as exc:
+                raise APIConnectionError(
+                    f"Hermes stream idle for {self._idle_timeout:.0f}s",
+                    retryable=not self._event_ch.output_sent,
+                ) from exc
+
             line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
             if line.startswith("event:"):
                 event = line[6:].strip()
@@ -329,6 +360,8 @@ class HermesLLMStream(llm.LLMStream):
             self._event_ch.send_nowait(chunk)
         except Exception:
             logger.debug("Hermes stream consumer is gone; dropping chunk")
+            return
+        self._retry_on_chunk_sent = False
 
 
 def build_hermes_llm(

@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
-from livekit.agents import APIConnectOptions, llm
+import pytest
+from livekit.agents import APIConnectionError, APIConnectOptions, llm
 from livekit.agents.llm.chat_context import Instructions
 
 from maya_agent.config import HermesSettings
@@ -119,6 +121,7 @@ async def test_stream_forwards_content_progress_and_approval() -> None:
     assert content == "Olá mundo"
     assert chunks[-1].usage is not None
     assert chunks[-1].usage.total_tokens == 12
+    assert stream._retry_on_chunk_sent is False
     assert progress and progress[0]["tool"] == "terminal"
     assert approvals == [{"run_id": "run-1", "request_id": "req-1", "choices": ["once", "deny"]}]
     assert requests[0].payload["messages"] == [
@@ -263,3 +266,56 @@ async def test_tool_completion_emits_progress_done() -> None:
 
     assert len(progress) == 1
     assert done == [{}]
+
+
+async def test_idle_stream_is_aborted_after_partial_content() -> None:
+    @asynccontextmanager
+    async def stalling_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
+        async def line_iter() -> AsyncIterable[bytes]:
+            yield b'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"a"}}]}\n'
+            yield b"\n"
+            await asyncio.sleep(5)
+
+        yield line_iter()
+
+    hermes = HermesLLM(
+        replace(_settings(), stream_idle_timeout_seconds=0.05),
+        session_id="room-1",
+        voice_instruction="voz",
+        stream=stalling_stream,
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="oi")
+    stream = hermes.chat(
+        chat_ctx=ctx,
+        tools=[],
+        conn_options=APIConnectOptions(max_retry=1),
+    )
+
+    chunks: list[llm.ChatChunk] = []
+    with pytest.raises(APIConnectionError):
+        async for chunk in stream:
+            chunks.append(chunk)
+
+    assert any(chunk.delta is not None and chunk.delta.content == "a" for chunk in chunks)
+    await hermes.aclose()
+
+
+async def test_background_turns_are_capped() -> None:
+    hermes = HermesLLM(
+        replace(_settings(), max_background_turns=1),
+        session_id="room-1",
+        voice_instruction="voz",
+    )
+    first = asyncio.create_task(asyncio.sleep(60))
+    second = asyncio.create_task(asyncio.sleep(60))
+
+    hermes.track_background(first)
+    hermes.track_background(second)
+
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await asyncio.sleep(0)
+
+    assert hermes.active_background_turns == 1
+    await hermes.aclose()

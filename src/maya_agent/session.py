@@ -159,6 +159,7 @@ def build_session(
         api_key=settings.hermes.api_key,
         port=settings.hermes.approval_port,
         enabled=settings.hermes.approval_enabled,
+        ttl_seconds=settings.hermes.approval_ttl_seconds,
     )
     attach_hermes_handlers(session, hermes, broker)
     return session

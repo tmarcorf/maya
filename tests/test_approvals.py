@@ -86,3 +86,108 @@ async def test_broker_rejects_unknown_choice() -> None:
 
     assert await broker.resolve(approval, "always") is False
     assert broker.pending == (approval,)
+
+
+class FakeRequest:
+    def __init__(self, form: dict[str, Any], origin: str | None = None) -> None:
+        self._form = form
+        self.headers = {"Origin": origin} if origin is not None else {}
+
+    async def post(self) -> dict[str, Any]:
+        return self._form
+
+
+async def test_pending_approvals_expire() -> None:
+    now = [1000.0]
+
+    async def poster(run_id: str, body: dict[str, Any]) -> bool:
+        return True
+
+    broker = ApprovalBroker(
+        base_url="http://127.0.0.1:8642/p/maya-voice/v1",
+        api_key="hermes-key",
+        port=0,
+        notify=False,
+        poster=poster,
+        ttl_seconds=10,
+        clock=lambda: now[0],
+    )
+    broker.publish(_payload())
+    assert len(broker.pending) == 1
+
+    now[0] += 11
+
+    assert broker.pending == ()
+
+
+async def test_resolve_requires_the_page_token() -> None:
+    calls: list[str] = []
+
+    async def poster(run_id: str, body: dict[str, Any]) -> bool:
+        calls.append(run_id)
+        return True
+
+    broker = ApprovalBroker(
+        base_url="http://127.0.0.1:8642/p/maya-voice/v1",
+        api_key="hermes-key",
+        port=0,
+        notify=False,
+        poster=poster,
+        resolve_token="secret-token",
+    )
+    broker.publish(_payload())
+
+    bad = FakeRequest({"request_id": "req-1", "choice": "once", "token": "wrong"})
+    response = await broker._handle_resolve(bad)
+    assert response.status == 403
+    assert calls == []
+
+    good = FakeRequest({"request_id": "req-1", "choice": "once", "token": "secret-token"})
+    response = await broker._handle_resolve(good)
+    assert response.status == 200
+    assert calls == ["run-1"]
+    assert broker.pending == ()
+
+
+async def test_resolve_rejects_foreign_origin() -> None:
+    calls: list[str] = []
+
+    async def poster(run_id: str, body: dict[str, Any]) -> bool:
+        calls.append(run_id)
+        return True
+
+    broker = ApprovalBroker(
+        base_url="http://127.0.0.1:8642/p/maya-voice/v1",
+        api_key="hermes-key",
+        port=8765,
+        enabled=False,
+        notify=False,
+        poster=poster,
+        resolve_token="secret-token",
+    )
+    broker.publish(_payload())
+    request = FakeRequest(
+        {"request_id": "req-1", "choice": "once", "token": "secret-token"},
+        origin="https://evil.example",
+    )
+
+    response = await broker._handle_resolve(request)
+
+    assert response.status == 403
+    assert calls == []
+
+
+def test_render_embeds_the_page_token() -> None:
+    broker = ApprovalBroker(
+        base_url="http://127.0.0.1:8642/p/maya-voice/v1",
+        api_key="hermes-key",
+        port=0,
+        notify=False,
+        resolve_token="secret-token",
+    )
+    broker.publish(_payload())
+
+    page = broker._render_approval(broker.pending[0])
+
+    assert "name='token'" in page
+    assert "secret-token" in page

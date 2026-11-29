@@ -31,6 +31,9 @@ def test_defaults() -> None:
     assert settings.hermes.timeout_seconds == 180.0
     assert settings.hermes.approval_enabled is True
     assert settings.hermes.approval_port == 8765
+    assert settings.hermes.stream_idle_timeout_seconds == 60.0
+    assert settings.hermes.max_background_turns == 3
+    assert settings.hermes.approval_ttl_seconds == 300.0
     assert settings.elevenlabs.model_id == "eleven_flash_v2_5"
     assert settings.turn.detector_version == "v1-mini"
     assert settings.turn.endpointing_mode == "fixed"
@@ -81,6 +84,21 @@ def test_hermes_timeout_is_validated() -> None:
 def test_hermes_approval_port_is_validated() -> None:
     with pytest.raises(ValueError, match="HERMES_APPROVAL_PORT"):
         load_settings({**BASE_ENV, "HERMES_APPROVAL_PORT": "70000"})
+
+
+def test_hermes_stream_idle_timeout_is_validated() -> None:
+    with pytest.raises(ValueError, match="HERMES_STREAM_IDLE_TIMEOUT_SECONDS"):
+        load_settings({**BASE_ENV, "HERMES_STREAM_IDLE_TIMEOUT_SECONDS": "1"})
+
+
+def test_hermes_background_turn_limit_is_validated() -> None:
+    with pytest.raises(ValueError, match="HERMES_MAX_BACKGROUND_TURNS"):
+        load_settings({**BASE_ENV, "HERMES_MAX_BACKGROUND_TURNS": "0"})
+
+
+def test_hermes_approval_ttl_is_validated() -> None:
+    with pytest.raises(ValueError, match="HERMES_APPROVAL_TTL_SECONDS"):
+        load_settings({**BASE_ENV, "HERMES_APPROVAL_TTL_SECONDS": "5"})
 
 
 def test_elevenlabs_key_is_required() -> None:

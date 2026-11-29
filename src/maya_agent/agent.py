@@ -15,12 +15,19 @@ from .instructions import greeting_instructions
 from .latency import attach_turn_latency_logger
 from .llm_hermes import HermesLLM
 from .session import build_agent, build_session
+from .stt_whisper import build_whisper_stt
 
 logger = logging.getLogger("maya")
 
 
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load()
+    try:
+        settings = load_settings(os.environ)
+    except Exception:
+        logger.exception("cannot prewarm Whisper: invalid settings")
+        return
+    build_whisper_stt(settings.whisper, settings.maya.language_code).prewarm()
 
 
 async def entrypoint(ctx: JobContext) -> None:

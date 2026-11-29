@@ -147,7 +147,14 @@ turn latency: end of speech -> first agent audio: 842 ms {"room": "...", "sessio
   `session.say(..., add_to_chat_ctx=False)`.
 - `approval.request` events open the local approval page
   (`http://127.0.0.1:8765/`) and trigger `notify-send`. Hermes Desktop remains the
-  primary surface when it can see the run.
+  primary surface when it can see the run. The page requires a per-process token
+  and same-origin POST, and pending approvals expire after
+  `HERMES_APPROVAL_TTL_SECONDS` (default 300).
+- A silent SSE stream (no events for `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`, default
+  60) is treated as a stalled connection.
+- Interrupted turns keep running in Hermes; at most
+  `HERMES_MAX_BACKGROUND_TURNS` (default 3) run at once, and the oldest is
+  cancelled beyond that.
 - If Hermes is down, Maya speaks a short error and retries once.
 
 ## Local STT
