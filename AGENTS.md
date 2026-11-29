@@ -35,10 +35,12 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   `X-Hermes-Session-Id`/`X-Hermes-Session-Key`.
 - `src/maya_agent/approvals.py`: local approval page and `notify-send` fallback
   for `approval.request` events. Posts decisions to
-  `/v1/runs/{run_id}/approval`.
+  `/v1/runs/{run_id}/approval`. Resolution requires a per-process token and a
+  same-origin POST; stale requests expire via `HERMES_APPROVAL_TTL_SECONDS`.
 - `src/maya_agent/stt_whisper.py`: `WhisperSTT` protocol adapter plus
   `FasterWhisperTranscriber` (model cache, CUDA fallback, inference lock,
-  beam search, VAD filter, hotwords).
+  beam search, VAD filter, hotwords). The model is prewarmed during process
+  setup so the first turn does not pay the load cost.
 - `src/maya_agent/tts_elevenlabs.py`: ElevenLabs adapter.
 - `src/maya_agent/instructions.py`: voice prompt loading and language directive.
 - `src/maya_agent/hotkeys.py`: console mute shortcut. Patches the legacy
@@ -84,6 +86,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
 - Dangerous commands stay approval-gated. Hermes Desktop is the primary approval
   surface; `approvals.py` is the headless fallback. Never disable approvals for
   unattended voice runs.
+- Interrupted turns keep running in Hermes in the background, capped by
+  `HERMES_MAX_BACKGROUND_TURNS`; the oldest is cancelled beyond the cap. A silent
+  SSE stream is aborted after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`.
 - If Hermes is down, speak a short error and retry once. Do not fall back to a
   direct LLM.
 - `.env` is gitignored and must stay out of commits.

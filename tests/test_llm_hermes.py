@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
-from livekit.agents import APIConnectOptions, llm
+import pytest
+from livekit.agents import APIConnectionError, APIConnectOptions, llm
 from livekit.agents.llm.chat_context import Instructions
 
 from maya_agent.config import HermesSettings
@@ -12,6 +14,7 @@ from maya_agent.llm_hermes import (
     HermesLLM,
     HermesRequest,
     build_hermes_messages,
+    iter_sse_lines,
 )
 
 
@@ -54,6 +57,68 @@ def test_build_request_sets_session_headers() -> None:
     assert request.headers["X-Hermes-Session-Id"] == "room-1"
     assert request.headers["X-Hermes-Session-Key"] == "maya-user"
     assert request.payload["stream"] is True
+
+
+def test_build_request_uses_session_key_override() -> None:
+    hermes = HermesLLM(
+        _settings(),
+        session_id="room-1",
+        voice_instruction="voz",
+        session_key="alice",
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="oi")
+
+    request = hermes.build_request(ctx)
+
+    assert request.headers["X-Hermes-Session-Key"] == "alice"
+
+
+async def test_iter_sse_lines_handles_coalesced_and_split_chunks() -> None:
+    async def chunks() -> AsyncIterable[bytes]:
+        yield b'data: {"a":1}\n\ndata: {"b"'
+        yield b":2}\n\n"
+
+    lines = [line async for line in iter_sse_lines(chunks())]
+
+    assert lines == [b'data: {"a":1}\n', b"\n", b'data: {"b":2}\n', b"\n"]
+
+
+async def test_stream_parses_multiple_events_in_one_chunk() -> None:
+    @asynccontextmanager
+    async def coalesced_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
+        async def chunk_iter() -> AsyncIterable[bytes]:
+            yield (
+                b'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"a"}}]}\n'
+                b"\n"
+                b'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"b"}}]}\n'
+                b"\n"
+            )
+
+        yield chunk_iter()
+
+    hermes = HermesLLM(
+        _settings(),
+        session_id="room-1",
+        voice_instruction="voz",
+        stream=coalesced_stream,
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="oi")
+    stream = hermes.chat(
+        chat_ctx=ctx,
+        tools=[],
+        conn_options=APIConnectOptions(max_retry=0),
+    )
+
+    chunks = [chunk async for chunk in stream]
+    content = "".join(
+        chunk.delta.content
+        for chunk in chunks
+        if chunk.delta is not None and chunk.delta.content
+    )
+
+    assert content == "ab"
 
 
 async def test_stream_forwards_content_progress_and_approval() -> None:
@@ -119,6 +184,7 @@ async def test_stream_forwards_content_progress_and_approval() -> None:
     assert content == "Olá mundo"
     assert chunks[-1].usage is not None
     assert chunks[-1].usage.total_tokens == 12
+    assert stream._retry_on_chunk_sent is False
     assert progress and progress[0]["tool"] == "terminal"
     assert approvals == [{"run_id": "run-1", "request_id": "req-1", "choices": ["once", "deny"]}]
     assert requests[0].payload["messages"] == [
@@ -250,8 +316,10 @@ async def test_tool_completion_emits_progress_done() -> None:
     )
     progress: list[dict] = []
     done: list[dict] = []
+    completed: list[dict] = []
     hermes.on("progress", progress.append)
     hermes.on("progress_done", done.append)
+    hermes.on("tool_completed", completed.append)
     ctx = llm.ChatContext()
     ctx.add_message(role="user", content="oi")
     stream = hermes.chat(
@@ -263,3 +331,58 @@ async def test_tool_completion_emits_progress_done() -> None:
 
     assert len(progress) == 1
     assert done == [{}]
+    assert completed[0]["toolCallId"] == "call-1"
+    assert isinstance(completed[0]["duration_ms"], int)
+
+
+async def test_idle_stream_is_aborted_after_partial_content() -> None:
+    @asynccontextmanager
+    async def stalling_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
+        async def line_iter() -> AsyncIterable[bytes]:
+            yield b'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"a"}}]}\n'
+            yield b"\n"
+            await asyncio.sleep(5)
+
+        yield line_iter()
+
+    hermes = HermesLLM(
+        replace(_settings(), stream_idle_timeout_seconds=0.05),
+        session_id="room-1",
+        voice_instruction="voz",
+        stream=stalling_stream,
+    )
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="oi")
+    stream = hermes.chat(
+        chat_ctx=ctx,
+        tools=[],
+        conn_options=APIConnectOptions(max_retry=1),
+    )
+
+    chunks: list[llm.ChatChunk] = []
+    with pytest.raises(APIConnectionError):
+        async for chunk in stream:
+            chunks.append(chunk)
+
+    assert any(chunk.delta is not None and chunk.delta.content == "a" for chunk in chunks)
+    await hermes.aclose()
+
+
+async def test_background_turns_are_capped() -> None:
+    hermes = HermesLLM(
+        replace(_settings(), max_background_turns=1),
+        session_id="room-1",
+        voice_instruction="voz",
+    )
+    first = asyncio.create_task(asyncio.sleep(60))
+    second = asyncio.create_task(asyncio.sleep(60))
+
+    hermes.track_background(first)
+    hermes.track_background(second)
+
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await asyncio.sleep(0)
+
+    assert hermes.active_background_turns == 1
+    await hermes.aclose()

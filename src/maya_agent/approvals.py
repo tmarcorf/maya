@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import html
 import logging
+import secrets
 import shutil
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -70,6 +73,9 @@ class ApprovalBroker:
         enabled: bool = True,
         notify: bool = True,
         poster: ApprovalPoster | None = None,
+        ttl_seconds: float = 300.0,
+        clock: Callable[[], float] = time.monotonic,
+        resolve_token: str | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
@@ -77,7 +83,11 @@ class ApprovalBroker:
         self._enabled = enabled
         self._notify = notify
         self._poster = poster or self._post
+        self._ttl_seconds = ttl_seconds
+        self._clock = clock
+        self._resolve_token = resolve_token or secrets.token_urlsafe(32)
         self._pending: dict[str, PendingApproval] = {}
+        self._pending_since: dict[str, float] = {}
         self._runner: web.AppRunner | None = None
         self._start_task: asyncio.Task[None] | None = None
         self._notify_tasks: set[asyncio.Task[None]] = set()
@@ -89,6 +99,7 @@ class ApprovalBroker:
 
     @property
     def pending(self) -> tuple[PendingApproval, ...]:
+        self._prune_expired()
         return tuple(self._pending.values())
 
     def publish(self, payload: dict[str, Any]) -> None:
@@ -96,7 +107,9 @@ class ApprovalBroker:
         if approval is None:
             logger.warning("ignoring malformed approval event: %s", payload)
             return
+        self._prune_expired()
         self._pending[approval.request_id] = approval
+        self._pending_since[approval.request_id] = self._clock()
         logger.info(
             "approval pending: run=%s request=%s command=%s",
             approval.run_id,
@@ -107,6 +120,17 @@ class ApprovalBroker:
             self._ensure_server()
         if self._notify:
             self._notify_desktop(approval)
+
+    def _prune_expired(self) -> None:
+        if self._ttl_seconds <= 0:
+            return
+        now = self._clock()
+        for request_id, created_at in list(self._pending_since.items()):
+            if now - created_at < self._ttl_seconds:
+                continue
+            self._pending_since.pop(request_id, None)
+            self._pending.pop(request_id, None)
+            logger.info("approval expired: request=%s", request_id)
 
     async def resolve(self, approval: PendingApproval, choice: str) -> bool:
         if choice not in approval.choices:
@@ -119,6 +143,7 @@ class ApprovalBroker:
             return False
         if resolved:
             self._pending.pop(approval.request_id, None)
+            self._pending_since.pop(approval.request_id, None)
         return resolved
 
     def close_later(self) -> None:
@@ -169,6 +194,7 @@ class ApprovalBroker:
             self._start_task = None
 
     async def _handle_index(self, request: web.Request) -> web.Response:
+        self._prune_expired()
         if not self._pending:
             body = "<p>Nenhuma aprovação pendente.</p>"
         else:
@@ -182,7 +208,18 @@ class ApprovalBroker:
         return web.Response(text=page, content_type="text/html")
 
     async def _handle_resolve(self, request: web.Request) -> web.Response:
+        origin = request.headers.get("Origin")
+        if not self._origin_allowed(origin):
+            logger.warning("rejected approval resolve from origin %s", origin)
+            return web.Response(text="Origem não permitida.", status=403)
+
+        self._prune_expired()
         form = await request.post()
+        token = str(form.get("token") or "")
+        if not hmac.compare_digest(token, self._resolve_token):
+            logger.warning("rejected approval resolve with invalid token")
+            return web.Response(text="Token inválido.", status=403)
+
         request_id = str(form.get("request_id") or "")
         choice = str(form.get("choice") or "deny")
         approval = self._pending.get(request_id)
@@ -194,6 +231,15 @@ class ApprovalBroker:
             status=200 if resolved else 502,
             content_type="text/plain",
         )
+
+    def _origin_allowed(self, origin: str | None) -> bool:
+        if origin is None:
+            return True
+        expected = {
+            f"http://127.0.0.1:{self._port}",
+            f"http://localhost:{self._port}",
+        }
+        return origin in expected
 
     def _render_approval(self, approval: PendingApproval) -> str:
         choices = "".join(
@@ -208,6 +254,7 @@ class ApprovalBroker:
             f"<pre>{command}</pre>"
             f"<form method='post' action='/resolve'>"
             f"<input type='hidden' name='request_id' value='{html.escape(approval.request_id)}'>"
+            f"<input type='hidden' name='token' value='{html.escape(self._resolve_token)}'>"
             f"{choices}</form></section>"
         )
 

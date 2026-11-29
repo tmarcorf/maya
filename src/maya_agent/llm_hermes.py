@@ -63,6 +63,17 @@ async def aiohttp_stream(
         raise APIConnectionError(f"Hermes connection failed: {exc}") from exc
 
 
+async def iter_sse_lines(chunks: AsyncIterable[bytes]) -> AsyncIterator[bytes]:
+    buffer = b""
+    async for chunk in chunks:
+        buffer += chunk
+        while (newline := buffer.find(b"\n")) != -1:
+            line, buffer = buffer[: newline + 1], buffer[newline + 1 :]
+            yield line
+    if buffer:
+        yield buffer
+
+
 def build_hermes_messages(
     chat_ctx: llm.ChatContext,
     voice_instruction: str,
@@ -106,13 +117,16 @@ class HermesLLM(llm.LLM):
         session_id: str,
         voice_instruction: str,
         stream: StreamTransport | None = None,
+        session_key: str | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
         self._session_id = session_id
+        self._session_key = session_key or settings.session_key
         self._voice_instruction = voice_instruction
         self._stream = stream or aiohttp_stream
-        self._background_tasks: set[asyncio.Task[None]] = set()
+        self._background_tasks: dict[asyncio.Task[None], None] = {}
+        self._max_background_turns = settings.max_background_turns
 
     async def aclose(self) -> None:
         for task in tuple(self._background_tasks):
@@ -120,11 +134,28 @@ class HermesLLM(llm.LLM):
         self._background_tasks.clear()
         await super().aclose()
 
+    @property
+    def active_background_turns(self) -> int:
+        return len(self._background_tasks)
+
     def track_background(self, task: asyncio.Task[None]) -> None:
-        self._background_tasks.add(task)
+        while len(self._background_tasks) >= self._max_background_turns:
+            oldest = next(iter(self._background_tasks))
+            logger.warning(
+                "cancelling oldest Hermes background turn; limit=%d",
+                self._max_background_turns,
+            )
+            self._background_tasks.pop(oldest, None)
+            oldest.cancel()
+
+        self._background_tasks[task] = None
+        logger.debug(
+            "tracking Hermes background turn (%d active)",
+            len(self._background_tasks),
+        )
 
         def _done(done: asyncio.Task[None]) -> None:
-            self._background_tasks.discard(done)
+            self._background_tasks.pop(done, None)
             if done.cancelled():
                 return
             error = done.exception()
@@ -154,7 +185,7 @@ class HermesLLM(llm.LLM):
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream",
                 "X-Hermes-Session-Id": self._session_id,
-                "X-Hermes-Session-Key": self._settings.session_key,
+                "X-Hermes-Session-Key": self._session_key,
             },
             payload={
                 "model": self._settings.model,
@@ -204,6 +235,8 @@ class HermesLLMStream(llm.LLMStream):
         self._content_started = False
         self._cancelled = False
         self._running_tools: set[str] = set()
+        self._tool_started: dict[str, float] = {}
+        self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
 
     async def _run(self) -> None:
         request = self._hermes.build_request(self._chat_ctx)
@@ -225,14 +258,26 @@ class HermesLLMStream(llm.LLMStream):
             request,
             self._hermes._settings.timeout_seconds,
         ) as lines:
-            await self._consume(lines)
+            await self._consume(iter_sse_lines(lines))
         if self._final_usage is not None:
             self._send(llm.ChatChunk(id=self._chunk_id, usage=self._final_usage))
 
     async def _consume(self, lines: AsyncIterable[bytes]) -> None:
         event = "message"
         data_lines: list[str] = []
-        async for raw_line in lines:
+        iterator = lines.__aiter__()
+        while True:
+            try:
+                async with asyncio.timeout(self._idle_timeout):
+                    raw_line = await anext(iterator)
+            except StopAsyncIteration:
+                break
+            except TimeoutError as exc:
+                raise APIConnectionError(
+                    f"Hermes stream idle for {self._idle_timeout:.0f}s",
+                    retryable=not self._event_ch.output_sent,
+                ) from exc
+
             line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
             if line.startswith("event:"):
                 event = line[6:].strip()
@@ -303,13 +348,24 @@ class HermesLLMStream(llm.LLMStream):
         status = payload.get("status")
         tool_id = str(payload.get("toolCallId") or payload.get("tool") or "tool")
         if status == "completed":
+            started_at = self._tool_started.pop(tool_id, None)
             self._running_tools.discard(tool_id)
+            if started_at is not None:
+                self._hermes.emit(
+                    "tool_completed",
+                    {
+                        **payload,
+                        "toolCallId": tool_id,
+                        "duration_ms": round((time.monotonic() - started_at) * 1000),
+                    },
+                )
             if not self._running_tools:
                 self._hermes.emit("progress_done", {})
             return
         if status != "running":
             return
         self._running_tools.add(tool_id)
+        self._tool_started.setdefault(tool_id, time.monotonic())
         if self._cancelled or self._content_started:
             return
         now = time.monotonic()
@@ -328,7 +384,9 @@ class HermesLLMStream(llm.LLMStream):
         try:
             self._event_ch.send_nowait(chunk)
         except Exception:
-            logger.debug("Hermes stream consumer is gone", exc_info=True)
+            logger.debug("Hermes stream consumer is gone; dropping chunk")
+            return
+        self._retry_on_chunk_sent = False
 
 
 def build_hermes_llm(
@@ -337,10 +395,12 @@ def build_hermes_llm(
     session_id: str,
     voice_instruction: str,
     stream: StreamTransport | None = None,
+    session_key: str | None = None,
 ) -> llm.LLM:
     return HermesLLM(
         settings,
         session_id=session_id,
         voice_instruction=voice_instruction,
         stream=stream,
+        session_key=session_key,
     )

@@ -9,7 +9,7 @@ from livekit.agents import AgentStateChangedEvent, UserStateChangedEvent
 from maya_agent.latency import attach_turn_latency_logger
 
 
-class FakeSession:
+class FakeComponent:
     def __init__(self) -> None:
         self.handlers: dict[str, Any] = {}
 
@@ -26,6 +26,13 @@ class FakeSession:
 
     def emit(self, event: str, payload: Any) -> None:
         self.handlers[event](payload)
+
+
+class FakeSession(FakeComponent):
+    def __init__(self) -> None:
+        super().__init__()
+        self.stt = FakeComponent()
+        self.tts = FakeComponent()
 
 
 def _user_stopped_speaking(created_at: float) -> UserStateChangedEvent:
@@ -103,3 +110,59 @@ def test_logs_structured_turn_record(caplog) -> None:
     assert '"tool_ack_ms": 1200' in caplog.text
     assert '"room": "room-1"' in caplog.text
     assert '"session_id": "session-1"' in caplog.text
+
+
+def test_logs_stage_metrics(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="maya.latency")
+    session = FakeSession()
+    llm = FakeLLM()
+    attach_turn_latency_logger(session, llm=llm)
+
+    now = 1_000.0
+    session.emit("user_state_changed", _user_stopped_speaking(now))
+    session.stt.emit("metrics_collected", SimpleNamespace(duration=0.3))
+    llm.emit("metrics_collected", SimpleNamespace(ttft=0.5, duration=2.0))
+    llm.emit("tool_completed", {"duration_ms": 700})
+    session.tts.emit("metrics_collected", SimpleNamespace(ttfb=0.1))
+    session.emit("agent_state_changed", _agent_started_speaking(now + 2.0))
+
+    assert '"stt_ms": 300' in caplog.text
+    assert '"tool_ms": 700' in caplog.text
+    assert '"llm_duration_ms": 2000' in caplog.text
+    assert '"tts_ttfb_ms": 100' in caplog.text
+
+
+def test_logs_turn_breakdown_from_item_metrics(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="maya.latency")
+    session = FakeSession()
+    attach_turn_latency_logger(session, room="room-1", session_id="session-1")
+
+    now = 1_000.0
+    session.emit("user_state_changed", _user_stopped_speaking(now))
+    session.emit(
+        "conversation_item_added",
+        SimpleNamespace(
+            item=SimpleNamespace(role="user", metrics={"transcription_delay": 0.25}),
+        ),
+    )
+    session.emit("agent_state_changed", _agent_started_speaking(now + 1.5))
+    session.emit(
+        "conversation_item_added",
+        SimpleNamespace(
+            item=SimpleNamespace(
+                role="assistant",
+                metrics={
+                    "e2e_latency": 2.5,
+                    "tts_node_ttfb": 0.12,
+                    "llm_node_ttft": 0.4,
+                    "playback_latency": 0.05,
+                },
+            ),
+        ),
+    )
+
+    assert "turn breakdown" in caplog.text
+    assert '"transcription_ms": 250' in caplog.text
+    assert '"e2e_ms": 2500' in caplog.text
+    assert '"tts_ttfb_ms": 120' in caplog.text
+    assert '"playback_ms": 50' in caplog.text

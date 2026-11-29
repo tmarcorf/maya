@@ -2,9 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from uuid import uuid4
 
-from livekit.agents import Agent, AgentSession, TurnHandlingOptions, inference
+from livekit.agents import (
+    Agent,
+    AgentSession,
+    APIConnectionError,
+    APIStatusError,
+    TurnHandlingOptions,
+    inference,
+)
 from livekit.agents import vad as vad_base
 
 from .approvals import ApprovalBroker
@@ -17,9 +25,48 @@ from .tts_elevenlabs import build_elevenlabs_tts
 PROGRESS_PHRASE = "Um instante."
 APPROVAL_PHRASE = "Preciso de uma aprovação. Abri um painel no computador."
 ERROR_PHRASE = "Tive um problema ao falar com o Hermes. Tente de novo em instantes."
+AUTH_ERROR_PHRASE = "Não consegui autenticar com o Hermes. Confira a chave da API."
+BUSY_ERROR_PHRASE = "O Hermes está ocupado agora. Tente de novo em instantes."
+TIMEOUT_ERROR_PHRASE = "O Hermes demorou demais para responder. Tente de novo."
+UNAVAILABLE_ERROR_PHRASE = "O Hermes parece estar fora do ar. Tente de novo em instantes."
 PROGRESS_DELAY_SECONDS = 2.0
 
 logger = logging.getLogger("maya.session")
+
+
+def session_identity(
+    room_name: str,
+    room_sid: str,
+    remote_identities: Iterable[str],
+    fallback_key: str,
+) -> tuple[str, str]:
+    session_id = (room_name or room_sid or "").strip() or fallback_key
+    identity = next(
+        (value.strip() for value in remote_identities if value and value.strip()),
+        "",
+    )
+    return session_id, identity or fallback_key
+
+
+def error_phrase(error: BaseException | None) -> str:
+    if isinstance(error, APIStatusError):
+        if error.status_code in {401, 403}:
+            return AUTH_ERROR_PHRASE
+        if error.status_code == 408:
+            return TIMEOUT_ERROR_PHRASE
+        if error.status_code == 429:
+            return BUSY_ERROR_PHRASE
+        if error.status_code >= 500:
+            return UNAVAILABLE_ERROR_PHRASE
+        return ERROR_PHRASE
+    if isinstance(error, APIConnectionError):
+        message = str(error).lower()
+        if "idle" in message or "timed out" in message or "timeout" in message:
+            return TIMEOUT_ERROR_PHRASE
+        return UNAVAILABLE_ERROR_PHRASE
+    if isinstance(error, TimeoutError):
+        return TIMEOUT_ERROR_PHRASE
+    return ERROR_PHRASE
 
 
 def build_turn_handling(settings: TurnSettings) -> TurnHandlingOptions:
@@ -117,7 +164,11 @@ def attach_hermes_handlers(
     def on_error(event: object) -> None:
         if getattr(event, "recoverable", False):
             return
-        session.say(ERROR_PHRASE, add_to_chat_ctx=False, allow_interruptions=False)
+        session.say(
+            error_phrase(getattr(event, "error", None)),
+            add_to_chat_ctx=False,
+            allow_interruptions=False,
+        )
 
     def on_close(event: object) -> None:
         stop_progress()
@@ -137,6 +188,7 @@ def build_session(
     vad: vad_base.VAD,
     *,
     session_id: str | None = None,
+    session_key: str | None = None,
     stream: StreamTransport | None = None,
     approval_broker: ApprovalBroker | None = None,
 ) -> AgentSession:
@@ -146,6 +198,7 @@ def build_session(
         session_id=session_id or uuid4().hex,
         voice_instruction=voice_instruction,
         stream=stream,
+        session_key=session_key,
     )
     session = AgentSession(
         vad=vad,
@@ -159,6 +212,7 @@ def build_session(
         api_key=settings.hermes.api_key,
         port=settings.hermes.approval_port,
         enabled=settings.hermes.approval_enabled,
+        ttl_seconds=settings.hermes.approval_ttl_seconds,
     )
     attach_hermes_handlers(session, hermes, broker)
     return session
