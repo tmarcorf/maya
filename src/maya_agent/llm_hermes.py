@@ -127,18 +127,22 @@ class HermesLLM(llm.LLM):
         self._session_key = session_key or settings.session_key
         self._voice_instruction = voice_instruction
         self._stream = stream or aiohttp_stream
-        self._background_tasks: dict[asyncio.Task[None], None] = {}
+        self._background_tasks: dict[asyncio.Task[None], dict[str, Any]] = {}
         self._max_background_turns = settings.max_background_turns
         self._clarify_task: asyncio.Task[None] | None = None
+        self._tool_output_tasks: set[asyncio.Task[None]] = set()
 
     async def aclose(self) -> None:
         if self._clarify_task is not None and not self._clarify_task.done():
             self._clarify_task.cancel()
         self._clarify_task = None
+        for task in tuple(self._tool_output_tasks):
+            task.cancel()
+        self._tool_output_tasks.clear()
         for task in tuple(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
-        self.emit("background", {"active": 0})
+        self.emit("background", {"active": 0, "items": []})
         await super().aclose()
 
     @property
@@ -146,25 +150,29 @@ class HermesLLM(llm.LLM):
         return len(self._background_tasks)
 
     def track_background(self, task: asyncio.Task[None]) -> None:
+        removed_background = False
         while len(self._background_tasks) >= self._max_background_turns:
             oldest = next(iter(self._background_tasks))
             logger.warning(
                 "cancelling oldest Hermes background turn; limit=%d",
                 self._max_background_turns,
             )
-            self._background_tasks.pop(oldest, None)
+            info = self._background_tasks.pop(oldest, None)
+            removed_background = removed_background or bool(info and info.get("background"))
             oldest.cancel()
 
-        self._background_tasks[task] = None
+        self._background_tasks[task] = {}
         logger.debug(
             "tracking Hermes background turn (%d active)",
             len(self._background_tasks),
         )
-        self.emit("background", {"active": len(self._background_tasks)})
+        if removed_background:
+            self._emit_background()
 
         def _done(done: asyncio.Task[None]) -> None:
-            self._background_tasks.pop(done, None)
-            self.emit("background", {"active": len(self._background_tasks)})
+            info = self._background_tasks.pop(done, None)
+            if info and info.get("background"):
+                self._emit_background()
             if done.cancelled():
                 return
             error = done.exception()
@@ -172,6 +180,20 @@ class HermesLLM(llm.LLM):
                 logger.warning("Hermes background turn failed", exc_info=error)
 
         task.add_done_callback(_done)
+
+    def mark_background(self, task: asyncio.Task[None], info: dict[str, Any]) -> None:
+        if task not in self._background_tasks:
+            return
+        self._background_tasks[task] = {**info, "background": True}
+        self._emit_background()
+
+    def _emit_background(self) -> None:
+        items = [
+            info
+            for info in self._background_tasks.values()
+            if info.get("background")
+        ]
+        self.emit("background", {"active": len(items), "items": items})
 
     @property
     def model(self) -> str:
@@ -192,9 +214,12 @@ class HermesLLM(llm.LLM):
             name="maya-hermes-clarify",
         )
 
-    def _cancel_clarify_poll(self) -> None:
-        if self._clarify_task is not None and not self._clarify_task.done():
-            self._clarify_task.cancel()
+    def _cancel_clarify_poll(self, *, notify: bool = False) -> None:
+        task = self._clarify_task
+        if task is not None and not task.done():
+            task.cancel()
+            if notify:
+                self.emit("clarify_done", {"request_id": None})
         self._clarify_task = None
 
     async def _fetch_pending_controls(self, run_id: str) -> list[dict[str, Any]]:
@@ -204,7 +229,11 @@ class HermesLLM(llm.LLM):
             aiohttp.ClientSession(timeout=timeout) as session,
             session.get(
                 url,
-                headers={"Authorization": f"Bearer {self._settings.api_key}"},
+                headers={
+                    "Authorization": f"Bearer {self._settings.api_key}",
+                    "X-Hermes-Session-Id": self._session_id,
+                    "X-Hermes-Session-Key": self._session_key,
+                },
             ) as response,
         ):
             if response.status != 200:
@@ -217,29 +246,112 @@ class HermesLLM(llm.LLM):
         if not run_id or run_id == "hermes":
             return
         deadline = time.monotonic() + CLARIFY_TIMEOUT_SECONDS
-        emitted: str | None = None
+        emitted: set[str] = set()
         while time.monotonic() < deadline:
             try:
                 controls = await self._fetch_pending_controls(run_id)
             except (aiohttp.ClientError, TimeoutError, ValueError):
                 controls = []
-            prompt = next(
-                (
-                    control
-                    for control in controls
-                    if isinstance(control, dict) and control.get("kind") == "clarify"
-                ),
-                None,
-            )
-            if prompt is not None:
+            prompts = [
+                control
+                for control in controls
+                if isinstance(control, dict) and control.get("kind") == "clarify"
+            ]
+            current = {
+                str(prompt.get("prompt_id") or "")
+                for prompt in prompts
+                if prompt.get("prompt_id")
+            }
+            for prompt in prompts:
                 prompt_id = str(prompt.get("prompt_id") or "")
-                if prompt_id and prompt_id != emitted:
-                    emitted = prompt_id
+                if prompt_id and prompt_id not in emitted:
+                    emitted.add(prompt_id)
                     self.emit("clarify", {**prompt, "run_id": run_id})
-            elif emitted is not None:
-                self.emit("clarify_done", {"request_id": emitted})
-                return
+            for request_id in emitted - current:
+                emitted.discard(request_id)
+                self.emit("clarify_done", {"request_id": request_id})
             await asyncio.sleep(CLARIFY_POLL_SECONDS)
+
+    def _start_tool_output_fetch(self, tool_call_id: str, tool: str) -> None:
+        if not tool_call_id or tool == "clarify":
+            return
+        task = asyncio.create_task(
+            self._fetch_tool_output(tool_call_id, tool),
+            name="maya-hermes-tool-output",
+        )
+        self._tool_output_tasks.add(task)
+        task.add_done_callback(self._tool_output_tasks.discard)
+
+    def _tool_output_from_message(
+        self,
+        item: dict[str, Any],
+        tool_call_id: str,
+        tool: str,
+    ) -> dict[str, Any] | None:
+        if str(item.get("tool_call_id") or "") != tool_call_id:
+            return None
+        content = item.get("content")
+        text = (
+            content
+            if isinstance(content, str)
+            else json.dumps(content, ensure_ascii=False, default=str)
+        ).strip()
+        if not text:
+            return None
+        output = text
+        error = False
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            raw_output = parsed.get("output")
+            if isinstance(raw_output, str):
+                output = raw_output
+            elif raw_output is not None:
+                output = json.dumps(raw_output, ensure_ascii=False, default=str)
+            exit_code = parsed.get("exit_code")
+            error = bool(parsed.get("error")) or (
+                isinstance(exit_code, int) and exit_code != 0
+            )
+        return {
+            "toolCallId": tool_call_id,
+            "tool": tool,
+            "output": output[:4000],
+            "error": error,
+        }
+
+    async def _fetch_tool_output(self, tool_call_id: str, tool: str) -> None:
+        base = self._settings.base_url.rstrip("/")
+        api_base = base[:-3] if base.endswith("/v1") else base
+        url = f"{api_base}/api/sessions/{self._session_id}/messages"
+        timeout = aiohttp.ClientTimeout(total=5.0)
+        for _ in range(3):
+            try:
+                async with (
+                    aiohttp.ClientSession(timeout=timeout) as session,
+                    session.get(
+                        url,
+                        headers={"Authorization": f"Bearer {self._settings.api_key}"},
+                        params={"limit": "30"},
+                    ) as response,
+                ):
+                    if response.status == 200:
+                        payload = await response.json()
+                        data = payload.get("data") if isinstance(payload, dict) else None
+                        if isinstance(data, list):
+                            for item in data:
+                                if not isinstance(item, dict):
+                                    continue
+                                result = self._tool_output_from_message(
+                                    item, tool_call_id, tool
+                                )
+                                if result is not None:
+                                    self.emit("tool_result", result)
+                                    return
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                logger.debug("tool output fetch failed for %s", tool_call_id, exc_info=True)
+            await asyncio.sleep(0.3)
 
     def build_request(self, chat_ctx: llm.ChatContext) -> HermesRequest:
         messages = build_hermes_messages(chat_ctx, self._voice_instruction)
@@ -303,6 +415,7 @@ class HermesLLMStream(llm.LLMStream):
         self._tool_started: dict[str, float] = {}
         self._tool_labels: dict[str, str] = {}
         self._tool_emoji: dict[str, str] = {}
+        self._turn_started_at = time.time()
         self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
 
     async def _run(self) -> None:
@@ -317,9 +430,25 @@ class HermesLLMStream(llm.LLMStream):
         except asyncio.CancelledError:
             self._cancelled = True
             self._hermes._cancel_clarify_poll()
+            self._hermes.mark_background(
+                task,
+                {
+                    "run_id": self._chunk_id,
+                    "started_at": self._turn_started_at,
+                    "text": self._last_user_text(),
+                },
+            )
             self._hermes.emit("cancelled", {})
             logger.info("Maya turn interrupted; Hermes continues in the background")
             raise
+
+    def _last_user_text(self) -> str | None:
+        for item in reversed(self._chat_ctx.items):
+            if isinstance(item, llm.ChatMessage) and item.role == "user":
+                text = item.raw_text_content
+                if text and text.strip():
+                    return text.strip()
+        return None
 
     async def _run_stream(self, request: HermesRequest) -> None:
         async with self._hermes._stream(
@@ -327,7 +456,7 @@ class HermesLLMStream(llm.LLMStream):
             self._hermes._settings.timeout_seconds,
         ) as lines:
             await self._consume(iter_sse_lines(lines))
-        self._hermes._cancel_clarify_poll()
+        self._hermes._cancel_clarify_poll(notify=True)
         if not self._cancelled:
             self._hermes.emit("content_done", {"id": self._chunk_id})
         if self._final_usage is not None:
@@ -424,6 +553,8 @@ class HermesLLMStream(llm.LLMStream):
         status = payload.get("status")
         tool_id = str(payload.get("toolCallId") or payload.get("tool") or "tool")
         if status == "completed":
+            if payload.get("tool") == "clarify":
+                self._hermes._cancel_clarify_poll(notify=True)
             started_at = self._tool_started.pop(tool_id, None)
             label = self._tool_labels.pop(tool_id, payload.get("label"))
             emoji = self._tool_emoji.pop(tool_id, payload.get("emoji"))
@@ -439,6 +570,11 @@ class HermesLLMStream(llm.LLMStream):
                         "timestamp": time.time(),
                         "duration_ms": round((time.monotonic() - started_at) * 1000),
                     },
+                )
+                tool_name = payload.get("tool")
+                self._hermes._start_tool_output_fetch(
+                    tool_id,
+                    tool_name if isinstance(tool_name, str) else "",
                 )
             if not self._running_tools:
                 self._hermes.emit("progress_done", {})

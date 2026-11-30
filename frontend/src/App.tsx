@@ -90,6 +90,9 @@ type MayaEvent = {
   choices?: string[];
   execution_generation?: number;
   active?: number;
+  items?: Array<{ run_id?: string; text?: string; started_at?: number }>;
+  output?: string;
+  error?: boolean;
   question?: string;
   multi_select?: boolean;
   timeout_s?: number;
@@ -109,6 +112,12 @@ type CronJob = {
   paused?: boolean;
   next_run?: string;
   last_run?: string;
+};
+
+type BackgroundItem = {
+  run_id?: string;
+  text?: string;
+  started_at?: number;
 };
 
 type HealthStatus = {
@@ -458,6 +467,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [backgroundCount, setBackgroundCount] = useState(0);
+  const [backgroundItems, setBackgroundItems] = useState<BackgroundItem[]>([]);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [jobs, setJobs] = useState<CronJob[]>([]);
@@ -608,8 +618,49 @@ export default function App() {
                   ...item,
                   tool: event.tool ?? item.tool,
                   label: event.label ?? item.label,
-                  status,
+                  status:
+                    status === "completed" || item.status === "completed"
+                      ? "completed"
+                      : "running",
                   durationMs: event.duration_ms ?? item.durationMs,
+                }
+              : item,
+          );
+        });
+        break;
+      }
+      case "tool_result": {
+        if (!event.toolCallId) break;
+        const toolId = `tool-${event.toolCallId}`;
+        setTimeline((current) => {
+          const existing = current.find(
+            (item) => item.kind === "tool" && item.id === toolId,
+          );
+          if (!existing) {
+            return capTimeline([
+              ...current,
+              {
+                kind: "tool" as const,
+                id: toolId,
+                tool: event.tool ?? "tool",
+                status: "completed",
+                output: event.output,
+                error: Boolean(event.error),
+                durationMs: event.duration_ms,
+                approximate: false,
+                at: Date.now(),
+              },
+            ]);
+          }
+          return current.map((item) =>
+            item.kind === "tool" && item.id === toolId
+              ? {
+                  ...item,
+                  tool: event.tool ?? item.tool,
+                  output: event.output || item.output,
+                  error: Boolean(event.error),
+                  durationMs: event.duration_ms ?? item.durationMs,
+                  approximate: false,
                 }
               : item,
           );
@@ -627,6 +678,7 @@ export default function App() {
         break;
       case "background":
         setBackgroundCount(Math.max(0, Number(event.active ?? 0)));
+        setBackgroundItems(Array.isArray(event.items) ? event.items : []);
         break;
       case "clarify": {
         if (!event.run_id || !event.request_id) break;
@@ -654,15 +706,19 @@ export default function App() {
         break;
       }
       case "clarify_done": {
-        if (!event.request_id) break;
         setTimeline((current) =>
-          current.map((item) =>
-            item.kind === "clarify" &&
-            item.requestId === event.request_id &&
-            (item.status === "pending" || item.status === "resolving")
-              ? { ...item, status: "resolved" }
-              : item,
-          ),
+          current.map((item) => {
+            if (
+              item.kind !== "clarify" ||
+              (item.status !== "pending" && item.status !== "resolving")
+            ) {
+              return item;
+            }
+            if (event.request_id && item.requestId !== event.request_id) {
+              return item;
+            }
+            return { ...item, status: "resolved" };
+          }),
         );
         break;
       }
@@ -1011,6 +1067,8 @@ export default function App() {
     window.localStorage.setItem(CONVERSATION_KEY, nextId);
     setConversationId(nextId);
     setTimeline([]);
+    setBackgroundCount(0);
+    setBackgroundItems([]);
     setError(null);
     setWaitingNotice(false);
     setAgentReady(false);
@@ -1321,11 +1379,22 @@ export default function App() {
               <div className="tasks-body">
                 <section className="task-section">
                   <h3>Background</h3>
-                  <p>
-                    {backgroundCount > 0
-                      ? `${backgroundCount} tarefa${backgroundCount === 1 ? "" : "s"} do Hermes continuam em execução.`
-                      : "Nenhuma tarefa em background."}
-                  </p>
+                  {backgroundCount > 0 ? (
+                    <div className="background-list">
+                      {backgroundItems.map((item, index) => (
+                        <div className="background-item" key={item.run_id ?? index}>
+                          <span className="background-text">
+                            {item.text || "Turno interrompido"}
+                          </span>
+                          <span className="background-meta">
+                            {item.run_id ? item.run_id.slice(-8) : "em execução"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p>Nenhuma tarefa em background.</p>
+                  )}
                 </section>
                 <section className="task-section">
                   <div className="task-section-head">

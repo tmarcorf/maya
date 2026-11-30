@@ -69,15 +69,18 @@ class UIBridge:
         self._stream_id: str | None = None
         self._stream_text = ""
         self._streamed_assistant = False
+        self._pending_clarify: dict[str, dict[str, Any]] = {}
 
     def attach(self) -> None:
         self._room.on("data_received", self._on_data)
+        self._room.on("participant_connected", self._on_participant_connected)
         self._session.on("agent_state_changed", self._on_agent_state)
         self._session.on("user_state_changed", self._on_user_state)
         self._session.on("conversation_item_added", self._on_item_added)
         self._llm.on("progress_done", self._on_progress_done)
         self._llm.on("tool_started", self._on_tool_started)
         self._llm.on("tool_completed", self._on_tool_completed)
+        self._llm.on("tool_result", self._on_tool_result)
         self._llm.on("clarify", self._on_clarify)
         self._llm.on("clarify_done", self._on_clarify_done)
         self._llm.on("approval", self._on_approval)
@@ -153,27 +156,48 @@ class UIBridge:
             }
         )
 
-    def _on_clarify(self, payload: dict[str, Any]) -> None:
+    def _on_tool_result(self, payload: dict[str, Any]) -> None:
         self._emit(
             {
-                "type": "clarify",
-                "run_id": payload.get("run_id"),
-                "request_id": payload.get("prompt_id") or payload.get("request_id"),
-                "question": payload.get("question"),
-                "choices": payload.get("choices"),
-                "multi_select": payload.get("multi_select"),
-                "execution_generation": payload.get("execution_generation"),
-                "timeout_s": payload.get("timeout_s"),
+                "type": "tool_result",
+                "toolCallId": payload.get("toolCallId"),
+                "tool": payload.get("tool"),
+                "output": payload.get("output"),
+                "error": bool(payload.get("error")),
+                "duration_ms": payload.get("duration_ms"),
             }
         )
 
+    def _clarify_event(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "type": "clarify",
+            "run_id": payload.get("run_id"),
+            "request_id": payload.get("prompt_id") or payload.get("request_id"),
+            "question": payload.get("question"),
+            "choices": payload.get("choices"),
+            "multi_select": payload.get("multi_select"),
+            "execution_generation": payload.get("execution_generation"),
+            "timeout_s": payload.get("timeout_s"),
+        }
+
+    def _on_clarify(self, payload: dict[str, Any]) -> None:
+        request_id = str(payload.get("prompt_id") or payload.get("request_id") or "")
+        if request_id:
+            self._pending_clarify[request_id] = payload
+        self._emit(self._clarify_event(payload))
+
     def _on_clarify_done(self, payload: dict[str, Any]) -> None:
-        self._emit(
-            {
-                "type": "clarify_done",
-                "request_id": payload.get("request_id"),
-            }
-        )
+        request_id = payload.get("request_id")
+        if request_id:
+            self._pending_clarify.pop(str(request_id), None)
+        else:
+            self._pending_clarify.clear()
+        self._emit({"type": "clarify_done", "request_id": request_id})
+
+    def _on_participant_connected(self, _participant: Any) -> None:
+        self._publish_state()
+        for payload in tuple(self._pending_clarify.values()):
+            self._emit(self._clarify_event(payload))
 
     def _on_approval(self, payload: dict[str, Any]) -> None:
         self._emit(
@@ -205,7 +229,13 @@ class UIBridge:
     def _on_background(self, payload: Any) -> None:
         if not isinstance(payload, dict):
             return
-        self._emit({"type": "background", "active": int(payload.get("active") or 0)})
+        self._emit(
+            {
+                "type": "background",
+                "active": int(payload.get("active") or 0),
+                "items": payload.get("items") or [],
+            }
+        )
 
     def _start_stream(self) -> None:
         self._stream_id = f"stream-{uuid4().hex}"

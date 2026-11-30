@@ -956,6 +956,17 @@ a {
   background: var(--surface-hover);
 }
 
+.clarify-choice.selected {
+  border-color: color-mix(in srgb, var(--info) 45%, var(--border));
+  background: color-mix(in srgb, var(--info) 10%, transparent);
+  color: var(--text);
+}
+
+.clarify-choice.selected > span {
+  border-color: color-mix(in srgb, var(--info) 45%, var(--border));
+  color: var(--info);
+}
+
 .clarify-input-row {
   display: flex;
   flex-wrap: wrap;
@@ -1128,6 +1139,38 @@ a {
   margin: 4px 0 0;
   color: var(--danger) !important;
   font-size: 11px !important;
+}
+
+.background-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.background-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.background-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.background-meta {
+  flex: none;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 9px;
 }
 
 .cron-list {

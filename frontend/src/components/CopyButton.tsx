@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
+import { copyText } from "../lib/clipboard";
+
 export function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(
@@ -12,14 +15,14 @@ export function CopyButton({ text }: { text: string }) {
   );
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => setCopied(false), 1200);
-    } catch {
-      // Clipboard access can be denied; keep the button quiet.
-    }
+    const ok = await copyText(text);
+    setCopied(ok);
+    setFailed(!ok);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      setFailed(false);
+    }, 1200);
   };
 
   return (
@@ -29,7 +32,7 @@ export function CopyButton({ text }: { text: string }) {
       onClick={() => void copy()}
       aria-label="Copiar mensagem"
     >
-      {copied ? "Copiado" : "Copiar"}
+      {copied ? "Copiado" : failed ? "Falhou" : "Copiar"}
     </button>
   );
 }
