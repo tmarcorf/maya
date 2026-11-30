@@ -19,6 +19,8 @@ from .config import HermesSettings
 logger = logging.getLogger("maya.hermes")
 
 PROGRESS_THROTTLE_SECONDS = 10.0
+CLARIFY_POLL_SECONDS = 0.5
+CLARIFY_TIMEOUT_SECONDS = 120.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,11 +129,16 @@ class HermesLLM(llm.LLM):
         self._stream = stream or aiohttp_stream
         self._background_tasks: dict[asyncio.Task[None], None] = {}
         self._max_background_turns = settings.max_background_turns
+        self._clarify_task: asyncio.Task[None] | None = None
 
     async def aclose(self) -> None:
+        if self._clarify_task is not None and not self._clarify_task.done():
+            self._clarify_task.cancel()
+        self._clarify_task = None
         for task in tuple(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
+        self.emit("background", {"active": 0})
         await super().aclose()
 
     @property
@@ -153,9 +160,11 @@ class HermesLLM(llm.LLM):
             "tracking Hermes background turn (%d active)",
             len(self._background_tasks),
         )
+        self.emit("background", {"active": len(self._background_tasks)})
 
         def _done(done: asyncio.Task[None]) -> None:
             self._background_tasks.pop(done, None)
+            self.emit("background", {"active": len(self._background_tasks)})
             if done.cancelled():
                 return
             error = done.exception()
@@ -175,6 +184,62 @@ class HermesLLM(llm.LLM):
     @property
     def session_id(self) -> str:
         return self._session_id
+
+    def _start_clarify_poll(self, run_id: str) -> None:
+        self._cancel_clarify_poll()
+        self._clarify_task = asyncio.create_task(
+            self._poll_clarify(run_id),
+            name="maya-hermes-clarify",
+        )
+
+    def _cancel_clarify_poll(self) -> None:
+        if self._clarify_task is not None and not self._clarify_task.done():
+            self._clarify_task.cancel()
+        self._clarify_task = None
+
+    async def _fetch_pending_controls(self, run_id: str) -> list[dict[str, Any]]:
+        url = f"{self._settings.base_url}/runs/{run_id}"
+        timeout = aiohttp.ClientTimeout(total=3.0)
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.get(
+                url,
+                headers={"Authorization": f"Bearer {self._settings.api_key}"},
+            ) as response,
+        ):
+            if response.status != 200:
+                return []
+            payload = await response.json()
+        controls = payload.get("pending_controls") if isinstance(payload, dict) else None
+        return controls if isinstance(controls, list) else []
+
+    async def _poll_clarify(self, run_id: str) -> None:
+        if not run_id or run_id == "hermes":
+            return
+        deadline = time.monotonic() + CLARIFY_TIMEOUT_SECONDS
+        emitted: str | None = None
+        while time.monotonic() < deadline:
+            try:
+                controls = await self._fetch_pending_controls(run_id)
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                controls = []
+            prompt = next(
+                (
+                    control
+                    for control in controls
+                    if isinstance(control, dict) and control.get("kind") == "clarify"
+                ),
+                None,
+            )
+            if prompt is not None:
+                prompt_id = str(prompt.get("prompt_id") or "")
+                if prompt_id and prompt_id != emitted:
+                    emitted = prompt_id
+                    self.emit("clarify", {**prompt, "run_id": run_id})
+            elif emitted is not None:
+                self.emit("clarify_done", {"request_id": emitted})
+                return
+            await asyncio.sleep(CLARIFY_POLL_SECONDS)
 
     def build_request(self, chat_ctx: llm.ChatContext) -> HermesRequest:
         messages = build_hermes_messages(chat_ctx, self._voice_instruction)
@@ -251,6 +316,7 @@ class HermesLLMStream(llm.LLMStream):
             await asyncio.shield(task)
         except asyncio.CancelledError:
             self._cancelled = True
+            self._hermes._cancel_clarify_poll()
             self._hermes.emit("cancelled", {})
             logger.info("Maya turn interrupted; Hermes continues in the background")
             raise
@@ -261,6 +327,7 @@ class HermesLLMStream(llm.LLMStream):
             self._hermes._settings.timeout_seconds,
         ) as lines:
             await self._consume(iter_sse_lines(lines))
+        self._hermes._cancel_clarify_poll()
         if not self._cancelled:
             self._hermes.emit("content_done", {"id": self._chunk_id})
         if self._final_usage is not None:
@@ -398,6 +465,8 @@ class HermesLLMStream(llm.LLMStream):
                     "timestamp": time.time(),
                 },
             )
+            if payload.get("tool") == "clarify":
+                self._hermes._start_clarify_poll(self._chunk_id)
         if self._cancelled or self._content_started:
             return
         now = time.monotonic()

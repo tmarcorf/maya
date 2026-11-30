@@ -150,6 +150,40 @@ a {
   box-shadow: 0 0 8px rgba(74, 222, 128, 0.6);
 }
 
+.health-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 7%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warning) 24%, var(--border));
+  color: var(--warning);
+  font-size: 11.5px;
+}
+
+.health-banner-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.health-banner button {
+  margin-left: auto;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warning) 24%, var(--border));
+  color: var(--warning);
+  font-size: 10.5px;
+}
+
+.health-banner button:hover {
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+
 .stage {
   flex: 1;
   min-height: 0;
@@ -483,14 +517,36 @@ a {
 .tool-group-head {
   display: flex;
   align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.tool-group-toggle {
+  display: flex;
+  align-items: center;
   gap: 7px;
-  padding: 4px 0;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
   color: var(--text-muted);
   font-size: 11px;
   text-align: left;
 }
 
-.tool-group-head:hover {
+.tool-group-toggle:hover {
+  color: var(--text-secondary);
+}
+
+.tool-group-expand {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--text-dim);
+  font-size: 9.5px;
+}
+
+.tool-group-expand:hover {
+  background: var(--surface-hover);
   color: var(--text-secondary);
 }
 
@@ -561,6 +617,23 @@ a {
 
 .tool-row.tone-neutral .tool-row-icon {
   color: var(--text-dim);
+}
+
+.tool-row.running .tool-row-icon {
+  color: var(--warning);
+}
+
+.tool-row-alert {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+  font-size: 9px;
+  font-weight: 700;
 }
 
 .tool-row-body {
@@ -645,8 +718,30 @@ a {
 .tool-row-details {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   margin: 2px 0 7px 26px;
+}
+
+.tool-row-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tool-row-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 9px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.tool-row:hover .copy-button,
+.tool-row:focus-within .copy-button {
+  opacity: 1;
 }
 
 .tool-row-command,
@@ -774,6 +869,159 @@ a {
   font-size: 11.5px;
 }
 
+.clarify-event {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--info) 5%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--info) 24%, var(--border));
+}
+
+.clarify-event.resolved {
+  background: color-mix(in srgb, var(--success) 5%, var(--surface));
+  border-color: color-mix(in srgb, var(--success) 24%, var(--border));
+}
+
+.clarify-event.error {
+  background: color-mix(in srgb, var(--danger) 5%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 26%, var(--border));
+}
+
+.clarify-event-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--info);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.clarify-event.resolved .clarify-event-head {
+  color: var(--success);
+}
+
+.clarify-event.error .clarify-event-head {
+  color: var(--danger);
+}
+
+.clarify-question {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.clarify-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.clarify-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+}
+
+.clarify-choice > span {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.clarify-choice:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--info) 26%, var(--border));
+  background: var(--surface-hover);
+}
+
+.clarify-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.clarify-input {
+  flex: 1;
+  min-width: 160px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.clarify-input:focus {
+  border-color: var(--info);
+}
+
+.clarify-input::placeholder {
+  color: var(--text-dim);
+}
+
+.clarify-submit {
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--info) 28%, var(--border));
+  background: color-mix(in srgb, var(--info) 10%, transparent);
+  color: var(--info);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.clarify-submit:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--info) 16%, transparent);
+}
+
+.clarify-skip {
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+
+.clarify-skip:hover:not(:disabled) {
+  color: var(--text-secondary);
+  background: var(--surface-hover);
+}
+
+.clarify-answer {
+  margin: 0;
+  color: var(--success);
+  font-size: 12px;
+}
+
+.clarify-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
 .scroll-bottom {
   position: absolute;
   right: 10px;
@@ -790,6 +1038,168 @@ a {
 
 .scroll-bottom:hover {
   background: var(--surface-hover);
+}
+
+.tasks-panel {
+  flex: none;
+  padding: 0;
+  overflow: hidden;
+}
+
+.tasks-panel.open {
+  display: flex;
+  flex-direction: column;
+  max-height: 40%;
+}
+
+.tasks-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 11px 14px;
+  text-align: left;
+}
+
+.tasks-title {
+  color: var(--text-dim);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.tasks-summary {
+  color: var(--text-dim);
+  font-size: 10.5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tasks-head .tool-row-chevron {
+  margin-left: auto;
+}
+
+.tasks-body {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 0 14px 13px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.task-section h3 {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.task-section p {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.task-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.task-refresh {
+  padding: 1px 4px;
+  color: var(--text-dim);
+  font-size: 9.5px;
+}
+
+.task-refresh:hover:not(:disabled) {
+  color: var(--text-secondary);
+}
+
+.task-error {
+  margin: 4px 0 0;
+  color: var(--danger) !important;
+  font-size: 11px !important;
+}
+
+.cron-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 6px;
+}
+
+.cron-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.cron-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cron-name {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cron-schedule {
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.cron-state {
+  flex: none;
+  font-size: 9px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.cron-state.on {
+  color: var(--success);
+}
+
+.cron-state.off {
+  color: var(--text-dim);
+}
+
+.cron-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.cron-actions button {
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: 9.5px;
+}
+
+.cron-actions button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
 }
 
 @media (max-width: 700px) {
@@ -874,6 +1284,64 @@ a {
     padding: 5px 9px;
     font-size: 11px;
   }
+
+  .tasks-panel.open {
+    max-height: 36%;
+  }
+
+  .tasks-head {
+    padding: 8px 12px;
+  }
+}
+
+.fatal-error {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.fatal-error-card {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.fatal-error-card h1 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.fatal-error-card p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.fatal-error-card code {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.fatal-error-card button {
+  align-self: flex-start;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #041016;
+  font-weight: 600;
 }
 
 @media (hover: none) {

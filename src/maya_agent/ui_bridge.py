@@ -78,9 +78,12 @@ class UIBridge:
         self._llm.on("progress_done", self._on_progress_done)
         self._llm.on("tool_started", self._on_tool_started)
         self._llm.on("tool_completed", self._on_tool_completed)
+        self._llm.on("clarify", self._on_clarify)
+        self._llm.on("clarify_done", self._on_clarify_done)
         self._llm.on("approval", self._on_approval)
         self._llm.on("error", self._on_error)
         self._llm.on("cancelled", self._on_cancelled)
+        self._llm.on("background", self._on_background)
         self._llm.on("content_started", self._on_content_started)
         self._llm.on("content", self._on_content_delta)
         self._llm.on("content_done", self._on_content_done)
@@ -150,6 +153,28 @@ class UIBridge:
             }
         )
 
+    def _on_clarify(self, payload: dict[str, Any]) -> None:
+        self._emit(
+            {
+                "type": "clarify",
+                "run_id": payload.get("run_id"),
+                "request_id": payload.get("prompt_id") or payload.get("request_id"),
+                "question": payload.get("question"),
+                "choices": payload.get("choices"),
+                "multi_select": payload.get("multi_select"),
+                "execution_generation": payload.get("execution_generation"),
+                "timeout_s": payload.get("timeout_s"),
+            }
+        )
+
+    def _on_clarify_done(self, payload: dict[str, Any]) -> None:
+        self._emit(
+            {
+                "type": "clarify_done",
+                "request_id": payload.get("request_id"),
+            }
+        )
+
     def _on_approval(self, payload: dict[str, Any]) -> None:
         self._emit(
             {
@@ -176,6 +201,11 @@ class UIBridge:
     def _on_cancelled(self, payload: Any) -> None:
         self._finalize_stream(interrupted=True)
         self._emit({"type": "run", "status": "background"})
+
+    def _on_background(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        self._emit({"type": "background", "active": int(payload.get("active") or 0)})
 
     def _start_stream(self) -> None:
         self._stream_id = f"stream-{uuid4().hex}"

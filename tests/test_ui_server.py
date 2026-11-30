@@ -7,6 +7,7 @@ from maya_agent.ui_server import (
     conversation_room,
     hermes_api_base,
     hermes_run_approval_url,
+    hermes_run_clarify_url,
     livekit_http_url,
     mint_token,
     normalize_conversation_id,
@@ -48,6 +49,10 @@ def test_conversation_room_and_backend_urls() -> None:
     assert (
         hermes_run_approval_url(settings, "run-1")
         == "http://127.0.0.1:8642/p/maya-voice/v1/runs/run-1/approval"
+    )
+    assert (
+        hermes_run_clarify_url(settings, "run-1")
+        == "http://127.0.0.1:8642/p/maya-voice/v1/runs/run-1/clarify"
     )
 
 

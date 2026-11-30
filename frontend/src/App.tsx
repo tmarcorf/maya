@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Room, RoomEvent, Track } from "livekit-client";
 
 import { Orb, type OrbState } from "./Orb";
+import { ClarifyCard } from "./components/ClarifyCard";
 import { CopyButton } from "./components/CopyButton";
 import { ToolGroup } from "./components/ToolRow";
 
@@ -22,8 +23,24 @@ type ToolItem = {
   label?: string;
   status: "running" | "completed";
   durationMs?: number;
+  approximate?: boolean;
   output?: string;
   error?: boolean;
+  at: number;
+};
+
+type ClarifyItem = {
+  kind: "clarify";
+  id: string;
+  runId: string;
+  requestId: string;
+  question?: string;
+  choices: string[];
+  multiSelect?: boolean;
+  executionGeneration?: number;
+  status: "pending" | "resolving" | "resolved" | "error";
+  answer?: string;
+  error?: string;
   at: number;
 };
 
@@ -42,11 +59,12 @@ type ApprovalItem = {
   at: number;
 };
 
-type TimelineItem = MessageItem | ToolItem | ApprovalItem;
+type TimelineItem = MessageItem | ToolItem | ApprovalItem | ClarifyItem;
 
 type RenderItem =
   | MessageItem
   | ApprovalItem
+  | ClarifyItem
   | { kind: "tool-group"; id: string; tools: ToolItem[] };
 
 type MayaEvent = {
@@ -71,6 +89,32 @@ type MayaEvent = {
   interrupted?: boolean;
   choices?: string[];
   execution_generation?: number;
+  active?: number;
+  question?: string;
+  multi_select?: boolean;
+  timeout_s?: number;
+};
+
+type CronSchedule = {
+  display?: string;
+  kind?: string;
+};
+
+type CronJob = {
+  id: string;
+  name?: string;
+  schedule?: string | CronSchedule;
+  schedule_display?: string;
+  enabled?: boolean;
+  paused?: boolean;
+  next_run?: string;
+  last_run?: string;
+};
+
+type HealthStatus = {
+  hermes?: string;
+  livekit?: string;
+  docker?: string;
 };
 
 type HistoryToolCall = {
@@ -173,6 +217,28 @@ const PHASE_COPY: Record<OrbState, { label: string; hint: string }> = {
 
 function isOrbState(value: unknown): value is OrbState {
   return typeof value === "string" && ORB_STATES.has(value as OrbState);
+}
+
+function isJobEnabled(job: CronJob): boolean {
+  return job.enabled !== false && !job.paused;
+}
+
+function cronScheduleLabel(job: CronJob): string {
+  if (typeof job.schedule_display === "string" && job.schedule_display) {
+    return job.schedule_display;
+  }
+  if (typeof job.schedule === "string" && job.schedule) {
+    return job.schedule;
+  }
+  if (
+    job.schedule &&
+    typeof job.schedule === "object" &&
+    typeof job.schedule.display === "string" &&
+    job.schedule.display
+  ) {
+    return job.schedule.display;
+  }
+  return "sem agenda";
 }
 
 function pickThinkingWord(previous?: string): string {
@@ -311,12 +377,20 @@ function historyToTranscript(items: unknown): TimelineItem[] {
           ? result.timestamp * 1000
           : at + (callIndex + 1) * 10;
       const resultData = result ? extractToolResult(result.content) : { error: false };
+      const assistantAt = typeof item.timestamp === "number" ? item.timestamp : null;
+      const resultAtSeconds = typeof result?.timestamp === "number" ? result.timestamp : null;
+      const durationMs =
+        assistantAt !== null && resultAtSeconds !== null
+          ? Math.max(0, Math.round((resultAtSeconds - assistantAt) * 1000))
+          : undefined;
       timeline.push({
         kind: "tool" as const,
         id: `history-tool-${callId}`,
         tool: call.function?.name ?? "tool",
         label: toolLabel(call.function?.arguments),
         status: "completed",
+        durationMs,
+        approximate: durationMs !== undefined,
         output: resultData.output,
         error: resultData.error,
         at: resultAt,
@@ -383,8 +457,14 @@ export default function App() {
   const [micOn, setMicOn] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
-  const [background, setBackground] = useState(false);
+  const [backgroundCount, setBackgroundCount] = useState(0);
   const [showScrollButton, setShowScrollButton] = useState(false);
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [jobs, setJobs] = useState<CronJob[]>([]);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const [jobBusy, setJobBusy] = useState<string | null>(null);
+  const [tasksOpen, setTasksOpen] = useState(false);
 
   const roomRef = useRef<Room | null>(null);
   const audioRef = useRef<HTMLDivElement>(null);
@@ -545,9 +625,47 @@ export default function App() {
           ),
         );
         break;
-      case "run":
-        setBackground(event.status === "background");
+      case "background":
+        setBackgroundCount(Math.max(0, Number(event.active ?? 0)));
         break;
+      case "clarify": {
+        if (!event.run_id || !event.request_id) break;
+        const clarifyId = `clarify-${event.request_id}`;
+        const choices =
+          Array.isArray(event.choices) ? event.choices.filter((choice) => choice) : [];
+        setTimeline((current) => {
+          if (current.some((item) => item.id === clarifyId)) return current;
+          return capTimeline([
+            ...current,
+            {
+              kind: "clarify" as const,
+              id: clarifyId,
+              runId: event.run_id!,
+              requestId: event.request_id!,
+              question: event.question,
+              choices,
+              multiSelect: Boolean(event.multi_select),
+              executionGeneration: event.execution_generation,
+              status: "pending",
+              at: Date.now(),
+            },
+          ]);
+        });
+        break;
+      }
+      case "clarify_done": {
+        if (!event.request_id) break;
+        setTimeline((current) =>
+          current.map((item) =>
+            item.kind === "clarify" &&
+            item.requestId === event.request_id &&
+            (item.status === "pending" || item.status === "resolving")
+              ? { ...item, status: "resolved" }
+              : item,
+          ),
+        );
+        break;
+      }
       case "approval": {
         if (!event.run_id || !event.request_id) break;
         const approvalId = `approval-${event.request_id}`;
@@ -769,12 +887,130 @@ export default function App() {
     }
   }, []);
 
+  const refreshHealth = useCallback(async () => {
+    try {
+      const response = await fetch("/api/health");
+      if (!response.ok) return;
+      setHealth((await response.json()) as HealthStatus);
+    } catch {
+      // Keep the previous snapshot when the UI server is briefly unavailable.
+    }
+  }, []);
+
+  const refreshJobs = useCallback(async () => {
+    setJobsLoading(true);
+    try {
+      const response = await fetch("/api/jobs");
+      const payload = (await response.json().catch(() => ({}))) as {
+        jobs?: unknown;
+        error?: unknown;
+      };
+      if (!response.ok) {
+        const message =
+          typeof payload.error === "string"
+            ? payload.error
+            : `Falha ao carregar cron jobs (${response.status}).`;
+        throw new Error(message);
+      }
+      setJobs(Array.isArray(payload.jobs) ? (payload.jobs as CronJob[]) : []);
+      setJobsError(null);
+    } catch (cause) {
+      setJobsError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setJobsLoading(false);
+    }
+  }, []);
+
+  const runJobAction = useCallback(
+    async (job: CronJob, action: "pause" | "resume" | "run") => {
+      setJobBusy(job.id);
+      setJobsError(null);
+      try {
+        const response = await fetch(
+          `/api/jobs/${encodeURIComponent(job.id)}/${action}`,
+          { method: "POST" },
+        );
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => ({}))) as {
+            error?: unknown;
+          };
+          const message =
+            typeof payload.error === "string"
+              ? payload.error
+              : `Falha ao executar ação (${response.status}).`;
+          throw new Error(message);
+        }
+        await refreshJobs();
+      } catch (cause) {
+        setJobsError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setJobBusy(null);
+      }
+    },
+    [refreshJobs],
+  );
+
+  const resolveClarify = useCallback(
+    async (
+      item: { id: string; runId: string; requestId: string; executionGeneration?: number },
+      answer: string,
+    ) => {
+    setTimeline((current) =>
+      current.map((entry) =>
+        entry.kind === "clarify" && entry.id === item.id
+          ? { ...entry, status: "resolving", error: undefined }
+          : entry,
+      ),
+    );
+    try {
+      const response = await fetch(
+        `/api/runs/${encodeURIComponent(item.runId)}/clarify`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            request_id: item.requestId,
+            execution_generation: item.executionGeneration,
+            answer,
+          }),
+        },
+      );
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as {
+          error?: unknown;
+        };
+        const message =
+          typeof payload.error === "string"
+            ? payload.error
+            : `Falha ao responder clarificação (${response.status}).`;
+        throw new Error(message);
+      }
+      setTimeline((current) =>
+        current.map((entry) =>
+          entry.kind === "clarify" && entry.id === item.id
+            ? { ...entry, status: "resolved", answer, error: undefined }
+            : entry,
+        ),
+      );
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setTimeline((current) =>
+        current.map((entry) =>
+          entry.kind === "clarify" && entry.id === item.id
+            ? { ...entry, status: "error", error: message }
+            : entry,
+        ),
+      );
+    }
+    },
+    [],
+  );
+
   const startNewConversation = useCallback(async () => {
     const nextId = createConversationId();
     window.localStorage.setItem(CONVERSATION_KEY, nextId);
     setConversationId(nextId);
     setTimeline([]);
-    setBackground(false);
     setError(null);
     setWaitingNotice(false);
     setAgentReady(false);
@@ -788,6 +1024,22 @@ export default function App() {
     setPhase("idle");
     await connect(nextId);
   }, [connect]);
+
+  useEffect(() => {
+    void refreshHealth();
+    const timer = window.setInterval(() => void refreshHealth(), 25000);
+    return () => window.clearInterval(timer);
+  }, [refreshHealth]);
+
+  useEffect(() => {
+    void refreshJobs();
+    const timer = window.setInterval(() => void refreshJobs(), 30000);
+    return () => window.clearInterval(timer);
+  }, [refreshJobs]);
+
+  useEffect(() => {
+    if (backgroundCount > 0) setTasksOpen(true);
+  }, [backgroundCount]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -875,6 +1127,29 @@ export default function App() {
   );
 
   const renderItems = useMemo(() => groupTimeline(timeline), [timeline]);
+  const healthProblem = (() => {
+    if (!health) return null;
+    if (health.livekit && health.livekit !== "ok") {
+      if (health.docker === "missing") {
+        return "Docker não encontrado. Instale/abra o Docker Desktop e rode docker compose up -d.";
+      }
+      if (health.docker === "down") {
+        return "Docker Desktop não está rodando. Abra-o e rode docker compose up -d.";
+      }
+      return "LiveKit offline. Rode docker compose up -d.";
+    }
+    if (health.hermes && health.hermes !== "ok") {
+      return "Hermes offline. Rode hermes gateway restart.";
+    }
+    return null;
+  })();
+  const tasksSummary =
+    [
+      backgroundCount > 0 ? `${backgroundCount} background` : "",
+      jobs.length > 0 ? `${jobs.length} cron` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "nenhuma";
   const copy =
     phase === "thinking"
       ? { label: `${thinkingWord}...`, hint: PHASE_COPY.thinking.hint }
@@ -896,6 +1171,16 @@ export default function App() {
           {statusLabel}
         </div>
       </header>
+
+      {healthProblem && (
+        <div className="health-banner" role="status">
+          <span className="health-banner-dot" />
+          <span>{healthProblem}</span>
+          <button type="button" onClick={() => void refreshHealth()}>
+            Verificar
+          </button>
+        </div>
+      )}
 
       <main className="stage">
         <section className="hero">
@@ -935,7 +1220,6 @@ export default function App() {
               </div>
             )}
             {reconnecting && <div className="notice">Reconectando à sala...</div>}
-            {background && <div className="notice">Tarefa em background em execução</div>}
             {error && <div className="notice error">{error}</div>}
           </div>
         </section>
@@ -958,7 +1242,9 @@ export default function App() {
                   </p>
                 ) : (
                   renderItems.map((item) =>
-                    item.kind === "approval" ? (
+                    item.kind === "clarify" ? (
+                      <ClarifyCard key={item.id} item={item} onAnswer={resolveClarify} />
+                    ) : item.kind === "approval" ? (
                       <article key={item.id} className={`approval-event ${item.status}`}>
                         <div className="approval-event-head">
                           <span>Aprovação necessária</span>
@@ -1016,6 +1302,87 @@ export default function App() {
                 </button>
               )}
             </div>
+          </section>
+
+          <section className={`panel tasks-panel ${tasksOpen ? "open" : ""}`}>
+            <button
+              type="button"
+              className="tasks-head"
+              onClick={() => setTasksOpen((value) => !value)}
+              aria-expanded={tasksOpen}
+            >
+              <span className="tasks-title">Tarefas</span>
+              <span className="tasks-summary">{tasksSummary}</span>
+              <span className={`tool-row-chevron ${tasksOpen ? "open" : ""}`} aria-hidden="true">
+                ›
+              </span>
+            </button>
+            {tasksOpen && (
+              <div className="tasks-body">
+                <section className="task-section">
+                  <h3>Background</h3>
+                  <p>
+                    {backgroundCount > 0
+                      ? `${backgroundCount} tarefa${backgroundCount === 1 ? "" : "s"} do Hermes continuam em execução.`
+                      : "Nenhuma tarefa em background."}
+                  </p>
+                </section>
+                <section className="task-section">
+                  <div className="task-section-head">
+                    <h3>Cron jobs</h3>
+                    <button
+                      type="button"
+                      className="task-refresh"
+                      onClick={() => void refreshJobs()}
+                      disabled={jobsLoading}
+                    >
+                      {jobsLoading ? "atualizando..." : "atualizar"}
+                    </button>
+                  </div>
+                  {jobsError && <p className="task-error">{jobsError}</p>}
+                  {jobs.length === 0 && !jobsLoading ? (
+                    <p>Nenhum cron job cadastrado.</p>
+                  ) : (
+                    <div className="cron-list">
+                      {jobs.map((job) => {
+                        const enabled = isJobEnabled(job);
+                        return (
+                          <div className="cron-row" key={job.id}>
+                            <div className="cron-info">
+                              <span className="cron-name">{job.name ?? job.id}</span>
+                              <span className="cron-schedule">
+                                {cronScheduleLabel(job)}
+                              </span>
+                            </div>
+                            <span className={`cron-state ${enabled ? "on" : "off"}`}>
+                              {enabled ? "ativa" : "pausada"}
+                            </span>
+                            <div className="cron-actions">
+                              <button
+                                type="button"
+                                disabled={jobBusy === job.id}
+                                onClick={() =>
+                                  void runJobAction(job, enabled ? "pause" : "resume")
+                                }
+                              >
+                                {enabled ? "Pausar" : "Retomar"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={jobBusy === job.id}
+                                onClick={() => void runJobAction(job, "run")}
+                              >
+                                Rodar
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
           </section>
         </aside>
       </main>

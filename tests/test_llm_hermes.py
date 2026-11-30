@@ -347,6 +347,61 @@ async def test_tool_completion_emits_progress_done() -> None:
     assert isinstance(completed[0]["duration_ms"], int)
 
 
+async def test_clarify_poll_emits_prompt_and_done(monkeypatch) -> None:
+    from maya_agent import llm_hermes
+
+    monkeypatch.setattr(llm_hermes, "CLARIFY_POLL_SECONDS", 0)
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    hermes._chunk_id = "chatcmpl-1"
+    calls = 0
+
+    async def fake_controls(run_id: str) -> list[dict]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return [
+                {
+                    "kind": "clarify",
+                    "prompt_id": "question-1",
+                    "execution_generation": 4,
+                    "question": "O que fazer?",
+                    "choices": ["Avisar"],
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(hermes, "_fetch_pending_controls", fake_controls)
+    prompts: list[dict] = []
+    done: list[dict] = []
+    hermes.on("clarify", prompts.append)
+    hermes.on("clarify_done", done.append)
+
+    await hermes._poll_clarify("chatcmpl-1")
+
+    assert prompts[0]["prompt_id"] == "question-1"
+    assert prompts[0]["run_id"] == "chatcmpl-1"
+    assert done == [{"request_id": "question-1"}]
+    await hermes.aclose()
+
+
+async def test_background_turn_count_events() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    events: list[dict] = []
+    hermes.on("background", events.append)
+    task = asyncio.create_task(asyncio.sleep(60))
+
+    hermes.track_background(task)
+    assert events[-1] == {"active": 1}
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert events[-1] == {"active": 0}
+
+    await hermes.aclose()
+
+
 async def test_idle_stream_is_aborted_after_partial_content() -> None:
     @asynccontextmanager
     async def stalling_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
