@@ -15,6 +15,7 @@ from pathlib import Path
 
 import webview
 from dotenv import load_dotenv
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 
 from .config import PROJECT_ROOT, AppSettings, load_settings
 from .ui_server import livekit_http_url
@@ -23,6 +24,7 @@ logger = logging.getLogger("maya.desktop")
 
 LOG_DIR = Path.home() / ".cache" / "maya"
 LOG_FILE = LOG_DIR / "desktop.log"
+ICON_PATH = PROJECT_ROOT / "packaging" / "maya.svg"
 
 
 def http_ready(url: str, timeout: float = 1.5) -> bool:
@@ -172,6 +174,41 @@ def stop_services(
         log.close()
 
 
+class DesktopClipboard(QObject):
+    set_text_signal = pyqtSignal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_text_signal.connect(self._set_text)
+
+    @pyqtSlot(str)
+    def _set_text(self, text: str) -> None:
+        try:
+            from PyQt6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            if app is None:
+                return
+            clipboard = app.clipboard()
+            if clipboard is not None:
+                clipboard.setText(text)
+        except Exception:
+            logger.debug("desktop clipboard failed", exc_info=True)
+
+
+class DesktopApi:
+    def __init__(self) -> None:
+        self._clipboard = DesktopClipboard()
+
+    def copy_text(self, text: str) -> bool:
+        try:
+            self._clipboard.set_text_signal.emit(str(text))
+            return True
+        except Exception:
+            logger.debug("desktop clipboard dispatch failed", exc_info=True)
+            return False
+
+
 def error_window(message: str) -> None:
     body = (
         message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -192,7 +229,7 @@ def error_window(message: str) -> None:
         height=460,
         background_color="#070a10",
     )
-    webview.start(gui="qt")
+    webview.start(gui="qt", icon=str(ICON_PATH) if ICON_PATH.is_file() else None)
 
 
 def main() -> None:
@@ -224,12 +261,16 @@ def main() -> None:
         webview.create_window(
             "Maya",
             ui_url,
+            js_api=DesktopApi(),
             width=1280,
             height=860,
             min_size=(640, 360),
             background_color="#070a10",
         )
-        webview.start(gui="qt")
+        webview.start(
+            gui="qt",
+            icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
+        )
     except Exception as exc:
         logger.exception("Maya desktop failed")
         error_window(str(exc))

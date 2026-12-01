@@ -34,8 +34,10 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
 - `src/maya_agent/session.py`: builds `Agent`, `AgentSession`, and turn
   handling from settings. Wires `HermesLLM` progress/approval events.
 - `src/maya_agent/llm_hermes.py`: the only LLM adapter. Streams SSE from the
-  Hermes API server, sends only the latest user turn, and sets
-  `X-Hermes-Session-Id`/`X-Hermes-Session-Key`.
+  Hermes API server, sends only the latest user turn, sets
+  `X-Hermes-Session-Id`/`X-Hermes-Session-Key`, polls the run status for
+  `clarify` prompts that the SSE stream does not forward, and reads the session
+  transcript for live tool output after each tool completes.
 - `src/maya_agent/approvals.py`: local approval page and `notify-send` fallback
   for `approval.request` events. Posts decisions to
   `/v1/runs/{run_id}/approval`. Resolution requires a per-process token and a
@@ -51,8 +53,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
 - `src/maya_agent/latency.py`: structured turn latency logging from session and
   LLM events.
 - `src/maya_agent/ui_bridge.py`: publishes ephemeral state, streamed assistant
-  text, inline tool and approval events to the local web UI over a LiveKit data
-  channel and participant attributes. Handles `set_mic` from the browser.
+  text, inline tool, approval and clarify events to the local web UI over a
+  LiveKit data channel and participant attributes. Replays pending clarify
+  prompts when a participant connects and handles `set_mic` from the browser.
 - `src/maya_agent/ui_server.py`: local-only `aiohttp` server that mints LiveKit
   tokens, dispatches the `maya` agent, serves the built frontend, proxies Hermes
   history/approvals, and exposes a health endpoint. Never expose the Hermes or

@@ -265,6 +265,114 @@ def test_bridge_streams_assistant_text_before_final_item() -> None:
     )
 
 
+def test_bridge_replays_pending_clarify_on_participant_connected() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit(
+        "clarify",
+        {
+            "run_id": "run-1",
+            "prompt_id": "question-1",
+            "execution_generation": 2,
+            "question": "Qual opção?",
+            "choices": ["A", "B"],
+        },
+    )
+    count = len(room.local_participant.events)
+    room.emit("participant_connected", SimpleNamespace(identity="new-user"))
+
+    clarify_events = [
+        event
+        for event in room.local_participant.events[count:]
+        if event["type"] == "clarify"
+    ]
+    assert clarify_events[0]["request_id"] == "question-1"
+
+
+def test_bridge_forwards_tool_results() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit(
+        "tool_result",
+        {
+            "toolCallId": "call-1",
+            "tool": "terminal",
+            "output": "hello",
+            "error": False,
+            "duration_ms": 42,
+        },
+    )
+
+    assert room.local_participant.events[-1] == {
+        "v": 1,
+        "type": "tool_result",
+        "toolCallId": "call-1",
+        "tool": "terminal",
+        "output": "hello",
+        "error": False,
+        "duration_ms": 42,
+    }
+
+
+def test_bridge_forwards_clarify_and_done() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit(
+        "clarify",
+        {
+            "run_id": "run-1",
+            "prompt_id": "question-1",
+            "execution_generation": 4,
+            "question": "O que o job deve fazer?",
+            "choices": ["Avisar", "Verificar"],
+            "multi_select": False,
+        },
+    )
+    assert room.local_participant.events[-1] == {
+        "v": 1,
+        "type": "clarify",
+        "run_id": "run-1",
+        "request_id": "question-1",
+        "question": "O que o job deve fazer?",
+        "choices": ["Avisar", "Verificar"],
+        "multi_select": False,
+        "execution_generation": 4,
+        "timeout_s": None,
+    }
+
+    llm.emit("clarify_done", {"request_id": "question-1"})
+    assert room.local_participant.events[-1] == {
+        "v": 1,
+        "type": "clarify_done",
+        "request_id": "question-1",
+    }
+
+
+def test_bridge_forwards_background_count() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit("background", {"active": 1, "items": [{"run_id": "run-1", "text": "oi"}]})
+
+    assert room.local_participant.events[-1] == {
+        "v": 1,
+        "type": "background",
+        "active": 1,
+        "items": [{"run_id": "run-1", "text": "oi"}],
+    }
+
+
 def test_bridge_forwards_approval_with_execution_generation() -> None:
     room = FakeRoom()
     session = FakeSession()

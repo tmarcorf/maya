@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
+import shutil
 from datetime import timedelta
 from uuid import uuid4
 
@@ -20,6 +22,8 @@ logger = logging.getLogger("maya.ui_server")
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+JOB_ACTIONS = {"pause", "resume", "run"}
 
 
 def normalize_identity(raw: str | None) -> str:
@@ -53,6 +57,10 @@ def hermes_api_base(settings: AppSettings) -> str:
 
 def hermes_run_approval_url(settings: AppSettings, run_id: str) -> str:
     return f"{settings.hermes.base_url.rstrip('/')}/runs/{run_id}/approval"
+
+
+def hermes_run_clarify_url(settings: AppSettings, run_id: str) -> str:
+    return f"{settings.hermes.base_url.rstrip('/')}/runs/{run_id}/clarify"
 
 
 def mint_token(settings: AppSettings, identity: str, room: str | None = None) -> str:
@@ -166,6 +174,9 @@ def build_ui_app(settings: AppSettings) -> web.Application:
         handle_conversation_messages,
     )
     app.router.add_post("/api/runs/{run_id}/approval", handle_run_approval)
+    app.router.add_post("/api/runs/{run_id}/clarify", handle_run_clarify)
+    app.router.add_get("/api/jobs", handle_list_jobs)
+    app.router.add_post("/api/jobs/{job_id}/{action}", handle_job_action)
     if FRONTEND_DIST.is_dir():
         app.router.add_get("/", handle_index)
         app.router.add_static("/", FRONTEND_DIST)
@@ -249,6 +260,55 @@ async def _proxy_session_messages(settings: AppSettings, session_id: str) -> web
         return web.json_response({"error": "history unavailable"}, status=502)
 
 
+async def handle_run_clarify(request: web.Request) -> web.Response:
+    settings: AppSettings = request.app["settings"]
+    run_id = request.match_info["run_id"]
+    if not SESSION_ID_RE.fullmatch(run_id):
+        return web.json_response({"error": "invalid run id"}, status=400)
+    try:
+        body = await request.json()
+    except (ValueError, aiohttp.ContentTypeError):
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+
+    request_id = body.get("request_id")
+    generation = body.get("execution_generation")
+    answer = body.get("answer")
+    if (
+        not isinstance(request_id, str)
+        or not request_id
+        or not isinstance(generation, int)
+        or not isinstance(answer, str)
+    ):
+        return web.json_response({"error": "invalid clarify response"}, status=400)
+
+    payload = {
+        "request_id": request_id,
+        "execution_generation": generation,
+        "answer": answer,
+    }
+    timeout = aiohttp.ClientTimeout(total=15.0)
+    try:
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(
+                hermes_run_clarify_url(settings, run_id),
+                json=payload,
+                headers={"Authorization": f"Bearer {settings.hermes.api_key}"},
+            ) as response,
+        ):
+            response_body = await response.read()
+            return web.Response(
+                body=response_body,
+                status=response.status,
+                content_type=response.content_type or "application/json",
+            )
+    except (aiohttp.ClientError, TimeoutError):
+        logger.warning("failed to answer clarify for run %s", run_id, exc_info=True)
+        return web.json_response({"error": "clarify unavailable"}, status=502)
+
+
 async def handle_run_approval(request: web.Request) -> web.Response:
     settings: AppSettings = request.app["settings"]
     run_id = request.match_info["run_id"]
@@ -294,22 +354,104 @@ async def handle_run_approval(request: web.Request) -> web.Response:
         return web.json_response({"error": "approval unavailable"}, status=502)
 
 
+async def _probe(url: str, headers: dict[str, str] | None = None) -> str:
+    timeout = aiohttp.ClientTimeout(total=2.5)
+    try:
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.get(url, headers=headers) as response,
+        ):
+            return "ok" if response.status < 400 else f"http-{response.status}"
+    except (aiohttp.ClientError, TimeoutError):
+        return "down"
+
+
+async def _docker_status() -> str:
+    docker = shutil.which("docker")
+    if docker is None:
+        return "missing"
+    try:
+        process = await asyncio.create_subprocess_exec(
+            docker,
+            "info",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        code = await asyncio.wait_for(process.wait(), timeout=3.0)
+        return "ok" if code == 0 else "down"
+    except (TimeoutError, OSError):
+        return "down"
+
+
 async def handle_health(request: web.Request) -> web.Response:
     settings: AppSettings = request.app["settings"]
-    hermes_status = "unknown"
-    timeout = aiohttp.ClientTimeout(total=3.0)
+    hermes_status = await _probe(
+        f"{settings.hermes.base_url}/health",
+        headers={"Authorization": f"Bearer {settings.hermes.api_key}"},
+    )
+    livekit_status = await _probe(f"{livekit_http_url(settings.livekit.url).rstrip('/')}/")
+    docker_status = "unknown"
+    if livekit_status != "ok":
+        docker_status = await _docker_status()
+    return web.json_response(
+        {
+            "maya": "ok",
+            "hermes": hermes_status,
+            "livekit": livekit_status,
+            "docker": docker_status,
+        }
+    )
+
+
+async def handle_list_jobs(request: web.Request) -> web.Response:
+    settings: AppSettings = request.app["settings"]
+    url = f"{hermes_api_base(settings)}/api/jobs"
+    timeout = aiohttp.ClientTimeout(total=10.0)
     try:
         async with (
             aiohttp.ClientSession(timeout=timeout) as session,
             session.get(
-                f"{settings.hermes.base_url}/health",
+                url,
                 headers={"Authorization": f"Bearer {settings.hermes.api_key}"},
             ) as response,
         ):
-            hermes_status = "ok" if response.status == 200 else f"http-{response.status}"
+            body = await response.read()
+            return web.Response(
+                body=body,
+                status=response.status,
+                content_type=response.content_type or "application/json",
+            )
     except (aiohttp.ClientError, TimeoutError):
-        hermes_status = "down"
-    return web.json_response({"maya": "ok", "hermes": hermes_status})
+        logger.warning("failed to list Hermes jobs", exc_info=True)
+        return web.json_response({"error": "jobs unavailable"}, status=502)
+
+
+async def handle_job_action(request: web.Request) -> web.Response:
+    settings: AppSettings = request.app["settings"]
+    job_id = request.match_info["job_id"]
+    action = request.match_info["action"]
+    if not JOB_ID_RE.fullmatch(job_id) or action not in JOB_ACTIONS:
+        return web.json_response({"error": "invalid job request"}, status=400)
+
+    url = f"{hermes_api_base(settings)}/api/jobs/{job_id}/{action}"
+    timeout = aiohttp.ClientTimeout(total=15.0)
+    try:
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(
+                url,
+                headers={"Authorization": f"Bearer {settings.hermes.api_key}"},
+            ) as response,
+        ):
+            body = await response.read()
+            return web.Response(
+                body=body,
+                status=response.status,
+                content_type=response.content_type or "application/json",
+            )
+    except (aiohttp.ClientError, TimeoutError):
+        logger.warning("failed to run job action %s for %s", action, job_id, exc_info=True)
+        return web.json_response({"error": "job action unavailable"}, status=502)
 
 
 def main() -> None:

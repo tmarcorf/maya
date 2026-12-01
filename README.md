@@ -211,6 +211,8 @@ LiveKit and Hermes into one installer is a separate packaging step.
 - Hermes owns the transcript, tools, and memory; Maya registers no local tools.
 - `hermes.tool.progress` events become short progress phrases via
   `session.say(..., add_to_chat_ctx=False)`.
+- `clarify` questions are read from `GET /v1/runs/{run_id}` and shown inline in
+  the UI; answers are posted to `POST /v1/runs/{run_id}/clarify`.
 - `approval.request` events open the local approval page
   (`http://127.0.0.1:8765/`) and trigger `notify-send`. Hermes Desktop remains the
   primary surface when it can see the run. The page requires a per-process token

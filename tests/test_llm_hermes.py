@@ -347,6 +347,134 @@ async def test_tool_completion_emits_progress_done() -> None:
     assert isinstance(completed[0]["duration_ms"], int)
 
 
+def test_tool_output_is_read_from_session_message() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+
+    result = hermes._tool_output_from_message(
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": '{"output": "hello", "exit_code": 0, "error": null}',
+        },
+        "call-1",
+        "terminal",
+    )
+
+    assert result == {
+        "toolCallId": "call-1",
+        "tool": "terminal",
+        "output": "hello",
+        "error": False,
+    }
+
+
+def test_tool_output_marks_nonzero_exit_as_error() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+
+    result = hermes._tool_output_from_message(
+        {
+            "role": "tool",
+            "tool_call_id": "call-2",
+            "content": '{"output": "boom", "exit_code": 1, "error": null}',
+        },
+        "call-2",
+        "terminal",
+    )
+
+    assert result is not None
+    assert result["error"] is True
+
+
+async def test_clarify_poll_emits_prompt_and_done(monkeypatch) -> None:
+    from maya_agent import llm_hermes
+
+    monkeypatch.setattr(llm_hermes, "CLARIFY_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(llm_hermes, "CLARIFY_TIMEOUT_SECONDS", 0.2)
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    hermes._chunk_id = "chatcmpl-1"
+    calls = 0
+
+    async def fake_controls(run_id: str) -> list[dict]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return [
+                {
+                    "kind": "clarify",
+                    "prompt_id": "question-1",
+                    "execution_generation": 4,
+                    "question": "O que fazer?",
+                    "choices": ["Avisar"],
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(hermes, "_fetch_pending_controls", fake_controls)
+    prompts: list[dict] = []
+    done: list[dict] = []
+    hermes.on("clarify", prompts.append)
+    hermes.on("clarify_done", done.append)
+
+    await hermes._poll_clarify("chatcmpl-1")
+
+    assert prompts[0]["prompt_id"] == "question-1"
+    assert prompts[0]["run_id"] == "chatcmpl-1"
+    assert done == [{"request_id": "question-1"}]
+    await hermes.aclose()
+
+
+async def test_clarify_poll_emits_multiple_questions(monkeypatch) -> None:
+    from maya_agent import llm_hermes
+
+    monkeypatch.setattr(llm_hermes, "CLARIFY_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(llm_hermes, "CLARIFY_TIMEOUT_SECONDS", 0.2)
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    hermes._chunk_id = "chatcmpl-1"
+    calls = 0
+
+    async def fake_controls(run_id: str) -> list[dict]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return [
+                {"kind": "clarify", "prompt_id": "q1", "execution_generation": 1},
+                {"kind": "clarify", "prompt_id": "q2", "execution_generation": 1},
+            ]
+        return []
+
+    monkeypatch.setattr(hermes, "_fetch_pending_controls", fake_controls)
+    prompts: list[dict] = []
+    done: list[dict] = []
+    hermes.on("clarify", prompts.append)
+    hermes.on("clarify_done", done.append)
+
+    await hermes._poll_clarify("chatcmpl-1")
+
+    assert {prompt["prompt_id"] for prompt in prompts} == {"q1", "q2"}
+    assert {event["request_id"] for event in done} == {"q1", "q2"}
+    await hermes.aclose()
+
+
+async def test_background_turn_count_events() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    events: list[dict] = []
+    hermes.on("background", events.append)
+    task = asyncio.create_task(asyncio.sleep(60))
+
+    hermes.track_background(task)
+    hermes.mark_background(task, {"run_id": "run-1", "text": "oi"})
+    assert events[-1]["active"] == 1
+    assert events[-1]["items"][0]["text"] == "oi"
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert events[-1] == {"active": 0, "items": []}
+
+    await hermes.aclose()
+
+
 async def test_idle_stream_is_aborted_after_partial_content() -> None:
     @asynccontextmanager
     async def stalling_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
