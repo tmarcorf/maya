@@ -14,6 +14,7 @@ from livekit.agents import APIConnectionError, APIConnectOptions, APIStatusError
 from livekit.agents.llm.chat_context import Instructions
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 
+from .background_watcher import BackgroundCompletionWatcher
 from .config import HermesSettings
 
 logger = logging.getLogger("maya.hermes")
@@ -131,6 +132,16 @@ class HermesLLM(llm.LLM):
         self._max_background_turns = settings.max_background_turns
         self._clarify_task: asyncio.Task[None] | None = None
         self._tool_output_tasks: set[asyncio.Task[None]] = set()
+        self._background_watcher: BackgroundCompletionWatcher | None = (
+            BackgroundCompletionWatcher(
+                settings,
+                session_id=session_id,
+                emit=self.emit,
+                on_tasks_changed=self._emit_background,
+            )
+            if settings.background_watch_enabled
+            else None
+        )
 
     async def aclose(self) -> None:
         if self._clarify_task is not None and not self._clarify_task.done():
@@ -142,6 +153,8 @@ class HermesLLM(llm.LLM):
         for task in tuple(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
+        if self._background_watcher is not None:
+            await self._background_watcher.aclose()
         self.emit("background", {"active": 0, "items": []})
         await super().aclose()
 
@@ -193,7 +206,15 @@ class HermesLLM(llm.LLM):
             for info in self._background_tasks.values()
             if info.get("background")
         ]
+        watcher = getattr(self, "_background_watcher", None)
+        if watcher is not None:
+            items = [*items, *watcher.background_items()]
         self.emit("background", {"active": len(items), "items": items})
+
+    def observe_tool_output(self, tool: str, output: str) -> None:
+        watcher = self._background_watcher
+        if watcher is not None:
+            watcher.observe_tool_result(tool, output)
 
     @property
     def model(self) -> str:
@@ -348,6 +369,13 @@ class HermesLLM(llm.LLM):
                                 )
                                 if result is not None:
                                     self.emit("tool_result", result)
+                                    raw_content = item.get("content")
+                                    self.observe_tool_output(
+                                        tool,
+                                        raw_content
+                                        if isinstance(raw_content, str)
+                                        else result.get("output", ""),
+                                    )
                                     return
             except (aiohttp.ClientError, TimeoutError, ValueError):
                 logger.debug("tool output fetch failed for %s", tool_call_id, exc_info=True)

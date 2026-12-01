@@ -38,6 +38,11 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   `X-Hermes-Session-Id`/`X-Hermes-Session-Key`, polls the run status for
   `clarify` prompts that the SSE stream does not forward, and reads the session
   transcript for live tool output after each tool completes.
+- `src/maya_agent/background_watcher.py`: tracks detached
+  `delegate_task(background=true)` dispatches and polls the Hermes session
+  transcript for their `async_delegation_complete` delivery rows, then speaks a
+  short summary out of band. Hermes intentionally runs no model wake turn for
+  stateless API sessions, so the client owns this step.
 - `src/maya_agent/approvals.py`: local approval page and `notify-send` fallback
   for `approval.request` events. Posts decisions to
   `/v1/runs/{run_id}/approval`. Resolution requires a per-process token and a
@@ -95,6 +100,12 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   LLM path is `HermesLLM`.
 - Tool progress is spoken out of band with
   `session.say(..., add_to_chat_ctx=False)`; it must not enter the transcript.
+- Detached `delegate_task` results arrive as transcript delivery rows, not as a
+  model turn. Maya must keep the `delegation_id` and poll
+  `GET /api/sessions/{id}/messages` while the unit runs. Under
+  `gateway.multiplex_profiles`, the default profile needs a
+  `gateway.profile_routes` entry (`platform: api_server`, `profile:
+  maya-voice`) or Hermes holds the completion in `pending` forever.
 - `Ctrl+G` (configurable via `MAYA_MUTE_KEY`) toggles the console microphone by
   calling `session.input.set_audio_enabled(...)`. The confirmation speech also
   stays out of the chat context.

@@ -363,6 +363,14 @@ function historyToTranscript(items: unknown): TimelineItem[] {
   const timeline: TimelineItem[] = [];
   rows.forEach((item, index) => {
     if (item.role !== "user" && item.role !== "assistant") return;
+    if (
+      item.role === "user" &&
+      (item.display_kind === "async_delegation_complete" ||
+        item.display_kind === "process_complete" ||
+        item.display_kind === "hidden")
+    ) {
+      return;
+    }
     const text = extractText(item.content).trim();
     if (item.role === "user" && text === "Inicie a conversa.") return;
     const at = typeof item.timestamp === "number" ? item.timestamp * 1000 : Date.now();

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Iterable
 from uuid import uuid4
 
@@ -30,6 +31,8 @@ BUSY_ERROR_PHRASE = "O Hermes está ocupado agora. Tente de novo em instantes."
 TIMEOUT_ERROR_PHRASE = "O Hermes demorou demais para responder. Tente de novo."
 UNAVAILABLE_ERROR_PHRASE = "O Hermes parece estar fora do ar. Tente de novo em instantes."
 PROGRESS_DELAY_SECONDS = 2.0
+BACKGROUND_ANNOUNCE_WAIT_SECONDS = 30.0
+BACKGROUND_ANNOUNCE_POLL_SECONDS = 0.25
 
 logger = logging.getLogger("maya.session")
 
@@ -103,6 +106,7 @@ def attach_hermes_handlers(
 ) -> None:
     progress_speech = None
     progress_task: asyncio.Task[None] | None = None
+    announce_tasks: set[asyncio.Task[None]] = set()
 
     async def speak_progress() -> None:
         nonlocal progress_speech
@@ -147,6 +151,39 @@ def attach_hermes_handlers(
                 logger.debug("progress speech cannot be interrupted", exc_info=True)
         progress_speech = None
 
+    async def announce_background(text: str) -> None:
+        deadline = time.monotonic() + BACKGROUND_ANNOUNCE_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            user_speaking = getattr(session, "user_state", "listening") == "speaking"
+            agent_busy = getattr(session, "agent_state", "listening") in {
+                "speaking",
+                "thinking",
+            }
+            if not user_speaking and not agent_busy:
+                break
+            await asyncio.sleep(BACKGROUND_ANNOUNCE_POLL_SECONDS)
+        try:
+            session.say(
+                text,
+                add_to_chat_ctx=False,
+                allow_interruptions=True,
+            )
+        except Exception:
+            logger.debug("background announcement failed", exc_info=True)
+
+    def on_background_result(payload: dict) -> None:
+        if not isinstance(payload, dict):
+            return
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return
+        task = asyncio.create_task(
+            announce_background(text.strip()),
+            name="maya-background-announce",
+        )
+        announce_tasks.add(task)
+        task.add_done_callback(announce_tasks.discard)
+
     def on_content_started(payload: dict) -> None:
         stop_progress()
 
@@ -172,6 +209,9 @@ def attach_hermes_handlers(
 
     def on_close(event: object) -> None:
         stop_progress()
+        for task in tuple(announce_tasks):
+            task.cancel()
+        announce_tasks.clear()
         broker.close_later()
 
     hermes.on("progress", on_progress)
@@ -179,6 +219,7 @@ def attach_hermes_handlers(
     hermes.on("content_started", on_content_started)
     hermes.on("cancelled", on_cancelled)
     hermes.on("approval", on_approval)
+    hermes.on("background_result", on_background_result)
     hermes.on("error", on_error)
     session.on("close", on_close)
 

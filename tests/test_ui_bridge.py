@@ -373,6 +373,25 @@ def test_bridge_forwards_background_count() -> None:
     }
 
 
+def test_bridge_renders_background_result_as_transcript() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit(
+        "background_result",
+        {"id": "background-10", "text": "Terminou a tarefa em segundo plano."},
+    )
+
+    event = room.local_participant.events[-1]
+    assert event["type"] == "transcript"
+    assert event["id"] == "background-10"
+    assert event["role"] == "assistant"
+    assert event["text"] == "Terminou a tarefa em segundo plano."
+    assert event["final"] is True
+
+
 def test_bridge_forwards_approval_with_execution_generation() -> None:
     room = FakeRoom()
     session = FakeSession()

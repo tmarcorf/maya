@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from livekit.agents import APIConnectionError, APIConnectOptions, llm
@@ -297,7 +298,9 @@ async def test_progress_after_content_is_ignored() -> None:
     assert started and started[0]["tool"] == "terminal"
 
 
-async def test_tool_completion_emits_progress_done() -> None:
+async def test_tool_completion_emits_progress_done(monkeypatch) -> None:
+    monkeypatch.setattr(HermesLLM, "_start_tool_output_fetch", lambda *args, **kwargs: None)
+
     @asynccontextmanager
     async def fake_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
         lines = [
@@ -506,6 +509,88 @@ async def test_idle_stream_is_aborted_after_partial_content() -> None:
 
     assert any(chunk.delta is not None and chunk.delta.content == "a" for chunk in chunks)
     await hermes.aclose()
+
+
+def test_background_event_includes_detached_delegations() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    events: list[dict] = []
+    hermes.on("background", events.append)
+
+    hermes.observe_tool_output(
+        "delegate_task",
+        '{"status":"dispatched","delegation_id":"deleg_abc123","goals":["a"]}',
+    )
+
+    assert events[-1]["active"] == 1
+    assert events[-1]["items"][0]["run_id"] == "deleg_abc123"
+
+
+async def test_fetch_tool_output_tracks_delegate_dispatch(monkeypatch) -> None:
+    from maya_agent import llm_hermes
+
+    dispatch = (
+        '{"status":"dispatched","delegation_id":"deleg_abc123",'
+        '"goals":["Calcule 11*11."]}'
+    )
+
+    class FakeResponse:
+        status = 200
+
+        async def json(self) -> dict:
+            return {
+                "data": [
+                    {
+                        "role": "tool",
+                        "tool_call_id": "call-1",
+                        "content": dispatch,
+                    }
+                ]
+            }
+
+    class FakeGet:
+        async def __aenter__(self) -> FakeResponse:
+            return FakeResponse()
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    class FakeSession:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+        def get(self, *args: object, **kwargs: object) -> FakeGet:
+            return FakeGet()
+
+    monkeypatch.setattr(llm_hermes.aiohttp, "ClientSession", FakeSession)
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    calls: list[tuple[str, str]] = []
+    hermes._background_watcher = SimpleNamespace(
+        observe_tool_result=lambda tool, output: calls.append((tool, output)),
+        background_items=lambda: [],
+    )
+
+    await hermes._fetch_tool_output("call-1", "delegate_task")
+
+    assert calls == [("delegate_task", dispatch)]
+
+
+def test_tool_output_is_forwarded_to_background_watcher() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    calls: list[tuple[str, str]] = []
+    hermes._background_watcher = SimpleNamespace(
+        observe_tool_result=lambda tool, output: calls.append((tool, output)),
+        background_items=lambda: [],
+    )
+
+    hermes.observe_tool_output("delegate_task", '{"status":"dispatched"}')
+
+    assert calls == [("delegate_task", '{"status":"dispatched"}')]
 
 
 async def test_background_turns_are_capped() -> None:
