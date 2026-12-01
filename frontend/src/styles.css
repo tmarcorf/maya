@@ -110,11 +110,11 @@ a {
 }
 
 .brand-mark {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  background: var(--accent);
-  box-shadow: 0 0 10px rgba(94, 234, 212, 0.5);
+  width: 20px;
+  height: 20px;
+  display: block;
+  border-radius: 6px;
+  flex: none;
 }
 
 .status-pill {

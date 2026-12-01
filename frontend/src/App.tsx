@@ -1221,7 +1221,7 @@ export default function App() {
 
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark" />
+          <img className="brand-mark" src="/maya.svg" alt="" aria-hidden="true" />
           Maya
         </div>
         <div className={`status-pill ${connected || connecting ? "online" : ""}`}>
