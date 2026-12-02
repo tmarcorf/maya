@@ -346,15 +346,27 @@ class UIBridge:
         except (UnicodeDecodeError, json.JSONDecodeError):
             logger.debug("ignoring malformed UI packet")
             return
-        if not isinstance(payload, dict) or payload.get("type") != "set_mic":
+        if not isinstance(payload, dict):
             return
-        enabled = bool(payload.get("enabled", True))
-        try:
-            self._session.input.set_audio_enabled(enabled)
-        except Exception:
-            logger.debug("failed to apply UI microphone state", exc_info=True)
-            return
-        self._publish_state()
+        kind = payload.get("type")
+        if kind == "set_mic":
+            enabled = bool(payload.get("enabled", True))
+            try:
+                self._session.input.set_audio_enabled(enabled)
+            except Exception:
+                logger.debug("failed to apply UI microphone state", exc_info=True)
+                return
+            self._publish_state()
+        elif kind == "interrupt":
+            interrupt = getattr(self._session, "interrupt", None)
+            if not callable(interrupt):
+                return
+            try:
+                result = interrupt()
+            except Exception:
+                logger.debug("failed to interrupt the agent", exc_info=True)
+                return
+            self._schedule(result)
 
     def _mic_enabled(self) -> bool:
         try:

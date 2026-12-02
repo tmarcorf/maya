@@ -474,3 +474,22 @@ def test_bridge_prefers_full_background_transcript() -> None:
     event = room.local_participant.events[-1]
     assert event["type"] == "transcript"
     assert event["text"] == "Resultado completo com link https://example.com/lampada"
+
+
+def test_bridge_interrupts_the_agent() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    calls: list[int] = []
+    session.interrupt = lambda: calls.append(1)  # type: ignore[attr-defined]
+    UIBridge(room, session, llm).attach()
+
+    room.emit(
+        "data_received",
+        SimpleNamespace(
+            topic=UI_DATA_TOPIC,
+            data=b'{"type":"interrupt"}',
+        ),
+    )
+
+    assert calls == [1]

@@ -210,11 +210,12 @@ def _tool_row(
     *,
     grouped: bool,
     details_open: bool,
+    focused: bool = False,
 ) -> list[Text]:
     meta = tool_meta(tool.tool)
     title = tool_title(tool.tool, tool.label)
     status, status_style = _tool_status(tool)
-    prefix = "│ " if grouped else "◆ "
+    prefix = "▶ " if focused else ("│ " if grouped else "◆ ")
     tool_name = tool.tool
     reserve = len(status) + 3
     available = max(8, width - len(prefix) - len(meta.icon) - 2 - reserve - len(tool_name))
@@ -222,8 +223,11 @@ def _tool_row(
 
     row = Text()
     row.append(prefix, style=BORDER)
-    row.append(f"{meta.icon} ", style=PURPLE)
-    row.append(title, style=DANGER if tool.error else SEC)
+    row.append(f"{meta.icon} ", style=INFO if focused else PURPLE)
+    row.append(
+        title,
+        style=f"bold {ACCENT}" if focused else (DANGER if tool.error else SEC),
+    )
     if tool_name:
         row.append(" · ", style=BORDER)
         row.append(tool_name, style=DIM)
@@ -231,7 +235,7 @@ def _tool_row(
     row.append(status, style=status_style)
     lines = [row]
 
-    show_details = details_open or tool.error
+    show_details = details_open or tool.error or focused
     if not show_details:
         return lines
 
@@ -251,10 +255,21 @@ def _tool_row(
     return lines
 
 
-def _tool_group_lines(tools: list[ToolItem], width: int, details_open: bool) -> list[Text]:
+def _tool_group_lines(
+    tools: list[ToolItem],
+    width: int,
+    details_open: bool,
+    focused_id: str | None = None,
+) -> list[Text]:
     width = max(20, width)
     if len(tools) == 1:
-        return _tool_row(tools[0], width, grouped=False, details_open=details_open)
+        return _tool_row(
+            tools[0],
+            width,
+            grouped=False,
+            details_open=details_open,
+            focused=tools[0].id == focused_id,
+        )
 
     running = sum(1 for tool in tools if tool.status == "running")
     failed = sum(1 for tool in tools if tool.error)
@@ -278,7 +293,15 @@ def _tool_group_lines(tools: list[ToolItem], width: int, details_open: bool) -> 
 
     lines = [head]
     for tool in tools:
-        lines.extend(_tool_row(tool, width, grouped=True, details_open=details_open))
+        lines.extend(
+            _tool_row(
+                tool,
+                width,
+                grouped=True,
+                details_open=details_open,
+                focused=tool.id == focused_id,
+            )
+        )
     lines.append(Text("└" + "─" * max(0, width - 1), style=BORDER))
     return lines
 
@@ -346,11 +369,11 @@ def _message_head(item: TranscriptItem) -> Text:
     return head
 
 
-_TRANSCRIPT_CACHE: dict[tuple[int, int, int, bool], tuple[TuiState, list[Text]]] = {}
+_TRANSCRIPT_CACHE: dict[tuple[int, int, int, bool, str | None], tuple[TuiState, list[Text]]] = {}
 
 
 def _cached_transcript(state: TuiState, width: int) -> list[Text]:
-    key = (id(state), state.version, width, state.details_open)
+    key = (id(state), state.version, width, state.details_open, state.focused_tool)
     cached = _TRANSCRIPT_CACHE.get(key)
     if cached is not None and cached[0] is state:
         return cached[1]
@@ -371,7 +394,7 @@ def transcript_lines(state: TuiState, width: int) -> list[Text]:
             while index < len(entries) and isinstance(entries[index], ToolItem):
                 group.append(entries[index])
                 index += 1
-            lines.extend(_tool_group_lines(group, width, state.details_open))
+            lines.extend(_tool_group_lines(group, width, state.details_open, state.focused_tool))
             lines.append(_blank())
             continue
         lines.extend(_render_entry(entry, width))
@@ -551,22 +574,10 @@ def _sidebar(
 def _header(state: TuiState, now: float, width: int) -> Text:
     phase = state.orb
     color = ORB_STATE_COLOR.get(phase, ACCENT)
-    left = Text()
-    left.append(" maya", style=f"bold {color}")
-    left.append(" — voice · ", style=DIM)
-    left.append(_phase_label(state, now), style=color)
-    right = Text()
-    dot = {"connected": SUCCESS, "connecting": WARN, "reconnecting": WARN}.get(
-        state.connection, DANGER
-    )
-    right.append("● ", style=dot)
-    right.append(state.connection, style=MUTED)
-    right.append(" ", style="")
-    gap = max(1, width - left.cell_len - right.cell_len - 1)
     line = Text()
-    line.append_text(left)
-    line.append(" " * gap)
-    line.append_text(right)
+    line.append(" maya", style=f"bold {color}")
+    line.append(" — voice · ", style=DIM)
+    line.append(_phase_label(state, now), style=color)
     return _background(line, width)
 
 
@@ -596,11 +607,83 @@ def _footer(state: TuiState, now: float, width: int, input_mode: str, buffer: st
     if state.error:
         status.append("  │  ", style=BORDER)
         status.append(_cut(state.error, 48), style=DANGER)
-    hints = "t tarefas · d detalhes · m mic · Ctrl+C sair "
+    hints = "? ajuda · t tarefas · d detalhes · [ ] tools · m mic · Ctrl+C sair "
+    if width < 100:
+        hints = "? ajuda · t tarefas · d detalhes "
     status.append(" " * max(1, width - status.cell_len - len(hints)), style="")
     status.append(hints, style=DIM)
 
     return Group(_background(prompt, width), _background(status, width))
+
+
+def _help_column(rows: list[tuple[str, str]]) -> Table:
+    table = Table.grid(padding=(0, 1))
+    table.add_column(style=ACCENT, no_wrap=True, width=13)
+    table.add_column(style=SEC)
+    for key, description in rows:
+        if key == "§":
+            table.add_row(Text(description, style=f"bold {INFO}"), Text(""))
+        else:
+            table.add_row(key, description)
+    return table
+
+
+def _help_table() -> Table:
+    left = _help_column(
+        [
+            ("§", "Conversa"),
+            ("m", "pausar/ativar microfone"),
+            ("Esc", "interromper a Maya"),
+            ("Y", "copiar última resposta"),
+            ("PgUp/PgDn", "rolar transcript"),
+            ("Home/End", "topo / fim"),
+            ("n", "nova conversa"),
+            ("c", "reconectar"),
+            ("§", "Ferramentas"),
+            ("d", "detalhes de todas"),
+            ("[ ]", "focar ferramenta"),
+            ("y", "copiar saída da ferramenta"),
+        ]
+    )
+    right = _help_column(
+        [
+            ("§", "Tarefas"),
+            ("t", "abrir/fechar painel"),
+            ("j/k", "selecionar cron"),
+            ("p", "pausar/retomar"),
+            ("r", "rodar agora"),
+            ("R", "atualizar jobs"),
+            ("§", "Clarify"),
+            ("1-9", "escolher opção"),
+            ("0", "pular"),
+            ("r", "responder por texto"),
+            ("Enter", "confirmar multi"),
+            ("§", "Aprovação"),
+            ("y/s/a/n", "uma vez/sessão/sempre/negar"),
+            ("§", "Sistema"),
+            ("H", "atualizar health"),
+            ("?", "esta ajuda"),
+            ("Ctrl+C", "sair"),
+        ]
+    )
+    outer = Table.grid(padding=(0, 3), expand=True)
+    outer.add_column(ratio=1)
+    outer.add_column(ratio=1)
+    outer.add_row(left, right)
+    return outer
+
+
+def window_title(state: TuiState, now: float) -> str:
+    if state.help_open:
+        return "Maya — ajuda"
+    if state.connection == "connected":
+        return f"Maya — {_phase_label(state, now).rstrip('…')}"
+    labels = {
+        "connecting": "conectando",
+        "reconnecting": "reconectando",
+        "disconnected": "desconectada",
+    }
+    return f"Maya — {labels.get(state.connection, state.connection)}"
 
 
 def render_screen(
@@ -632,6 +715,23 @@ def render_screen(
     layout.split_column(*children)
 
     main_width = max(20, width - side_width - 4)
+    if state.help_open:
+        help_panel = Panel(
+            _help_table(),
+            title="ajuda · ?/Esc fecha",
+            title_align="left",
+            border_style=BORDER,
+            padding=(0, 1),
+        )
+        layout["body"].split_row(
+            Layout(
+                _sidebar(state, now, side_width, body_height, mic_levels),
+                size=side_width,
+            ),
+            Layout(help_panel),
+        )
+        return layout
+
     tasks_height = 0
     if state.tasks_open and body_height >= 14:
         tasks_height = min(14, max(6, body_height // 2))

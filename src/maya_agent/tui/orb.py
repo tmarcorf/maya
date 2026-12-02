@@ -34,6 +34,9 @@ _AMPLITUDE = {"speaking": 0.085, "listening": 0.055, "error": 0.055}
 _RING_WEIGHT = (1.0, 0.72, 0.46)
 _RING_RADII = (0.48, 0.60, 0.72)
 _CORE_RADIUS = 0.31
+_THINKING_RINGS = 3
+_THINKING_SPEED = 0.55
+_THINKING_MAX_RADIUS = 1.05
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -52,6 +55,35 @@ def _hex(color: RGB) -> str:
     return f"#{color[0]:02x}{color[1]:02x}{color[2]:02x}"
 
 
+def _thinking_sample(time: float, distance: float, palette: Palette) -> tuple[float, RGB]:
+    core_radius = _CORE_RADIUS + 0.02 * math.sin(time * 2.4)
+    if distance <= core_radius:
+        core = 0.55 + 0.45 * (1.0 - distance / core_radius)
+        color = palette.core
+    else:
+        core = max(0.0, 1.0 - (distance - core_radius) / 0.07) * 0.5
+        color = palette.core
+
+    glow = 0.12 * math.exp(-((distance / 0.95) ** 2))
+    if glow > core:
+        color = _scale(palette.primary, 0.8)
+
+    rings = 0.0
+    for index in range(_THINKING_RINGS):
+        phase = (time * _THINKING_SPEED + index / _THINKING_RINGS) % 1.0
+        radius = phase * _THINKING_MAX_RADIUS
+        fade = min(1.0, phase * 6.0) * (1.0 - phase) ** 0.9
+        thickness = 0.045 + phase * 0.025
+        ring = math.exp(-(((distance - radius) / thickness) ** 2)) * fade * 1.15
+        if ring > 0:
+            rings += ring
+            if ring > core * 0.5:
+                color = palette.primary if index % 2 == 0 else palette.secondary
+
+    intensity = _clamp(core + rings + glow, 0.0, 1.0)
+    return intensity, color
+
+
 def _sample(
     state: str,
     time: float,
@@ -59,10 +91,12 @@ def _sample(
     angle: float,
     palette: Palette,
 ) -> tuple[float, RGB]:
+    if state == "thinking":
+        return _thinking_sample(time, distance, palette)
+
     speed = _SPEED.get(state, 0.7)
     amplitude = _AMPLITUDE.get(state, 0.02)
     thickness = 0.062 if state == "speaking" else 0.04
-    dashed = state == "thinking"
 
     if distance <= _CORE_RADIUS:
         core = 0.55 + 0.45 * (1.0 - distance / _CORE_RADIUS)
@@ -79,9 +113,6 @@ def _sample(
     for index, radius in enumerate(_RING_RADII):
         animated = radius + math.sin(time * speed + index * 0.9) * amplitude
         ring = math.exp(-(((distance - animated) / thickness) ** 2)) * _RING_WEIGHT[index]
-        if dashed:
-            dash = 0.5 + 0.5 * math.sin(angle * 9.0 - time * speed * 4.0 + index * 1.7)
-            ring *= dash * dash
         if ring > 0:
             rings += ring
             if ring > core * 0.6:

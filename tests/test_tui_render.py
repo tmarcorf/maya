@@ -223,3 +223,48 @@ def test_assistant_markdown_is_rendered() -> None:
     assert "**" not in output
     assert "• item um" in output
     assert "Positivo (https://example.com/positivo)" in output
+
+
+def test_help_overlay_lists_shortcuts() -> None:
+    state = TuiState(orb="listening", connection="connected", help_open=True)
+
+    output = plain_screen(state, width=120)
+
+    assert "ajuda" in output
+    assert "Conversa" in output
+    assert "Ferramentas" in output
+    assert "Tarefas" in output
+    assert "Sistema" in output
+
+
+def test_focused_tool_shows_details_without_global_toggle() -> None:
+    state = _tool_state()
+    assert state.details_open is False
+
+    state.focus_tool(1)
+    output = plain_screen(state, width=110)
+
+    assert "▶" in output
+    assert "comando: clima são paulo" in output
+    assert "24 °C, céu limpo" in output
+
+
+def test_window_title_tracks_phase_and_help() -> None:
+    from maya_agent.tui.render import window_title
+
+    state = TuiState(orb="listening", connection="connected")
+    assert window_title(state, time.monotonic()) == "Maya — ouvindo"
+
+    state.help_open = True
+    assert window_title(state, time.monotonic()) == "Maya — ajuda"
+
+    state.help_open = False
+    state.connection = "disconnected"
+    assert window_title(state, time.monotonic()) == "Maya — desconectada"
+
+
+def test_thinking_orb_ripples_over_time() -> None:
+    first = render_orb_lines("thinking", 0.0, 32, 14)
+    second = render_orb_lines("thinking", 0.2, 32, 14)
+
+    assert [line.plain for line in first] != [line.plain for line in second]

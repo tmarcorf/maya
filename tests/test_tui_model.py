@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 from maya_agent.tui.model import (
     ApprovalItem,
     ClarifyItem,
@@ -233,3 +235,24 @@ def test_scroll_and_notice_helpers() -> None:
     state.set_notice("copiado")
     assert state.notice == "copiado"
     assert state.notice_until > 0
+
+
+def test_focus_tool_cycles_through_tools() -> None:
+    state = TuiState()
+    now = time.time()
+    state.entries = [
+        ToolItem(id="t1", tool="terminal", label="ls", status="completed", timestamp=now),
+        TranscriptItem(id="m1", role="assistant", text="ok", timestamp=now),
+        ToolItem(id="t2", tool="web_search", label="clima", status="completed", timestamp=now),
+    ]
+
+    state.focus_tool(1)
+    assert state.focused_tool == "t1"
+    state.focus_tool(1)
+    assert state.focused_tool == "t2"
+    state.focus_tool(1)
+    assert state.focused_tool == "t1"
+    state.focus_tool(-1)
+    assert state.focused_tool == "t2"
+    assert isinstance(state.focused_tool_item(), ToolItem)
+    assert state.focused_tool_item().id == "t2"  # type: ignore[union-attr]

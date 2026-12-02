@@ -38,8 +38,9 @@ from ..ui_server import (
 from .audio import AudioBus
 from .history import parse_history
 from .model import ApprovalItem, ClarifyItem, TuiState
-from .render import render_screen
+from .render import render_screen, window_title
 from .tasks import CronJob, HealthStatus, parse_jobs
+from .toolmeta import tool_title
 
 logger = logging.getLogger("maya.tui")
 
@@ -124,6 +125,7 @@ class TuiApp:
         self._reader_installed = False
         self._got_event = False
         self._restarting = False
+        self._last_title = ""
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -471,9 +473,14 @@ class TuiApp:
 
     async def _main_loop(self) -> None:
         while not self._stop.is_set():
-            if self.state.notice and time.monotonic() >= self.state.notice_until:
+            now = time.monotonic()
+            if self.state.notice and now >= self.state.notice_until:
                 self.state.notice = ""
                 self.state.bump()
+            title = window_title(self.state, now)
+            if title != self._last_title:
+                self.console.set_window_title(title)
+                self._last_title = title
             self._refresh()
             await asyncio.sleep(0.09)
 
@@ -575,15 +582,24 @@ class TuiApp:
             self.state.scroll(-SCROLL_STEP * delta)
 
     def _handle_char(self, char: str) -> None:
-        if char == "m":
-            self._spawn(self._toggle_mic())
-            return
         if char == "\x03":
             self._stop.set()
             return
+        if self.state.help_open and char in {"?", "\x1b"}:
+            if char == "?":
+                self.state.toggle_help()
+            else:
+                self.state.close_help()
+            self._refresh()
+            return
+        if char == "m":
+            self._spawn(self._toggle_mic())
+            return
+        if char == "?":
+            self.state.toggle_help()
+            return
         if char == "\x1b":
-            if self.audio is not None:
-                self.audio.flush()
+            self._spawn(self._interrupt())
             return
         if char == "q":
             self._stop.set()
@@ -621,6 +637,15 @@ class TuiApp:
             return
         if char == "Y":
             self._copy_last_assistant()
+            return
+        if char == "[":
+            self.state.focus_tool(-1)
+            return
+        if char == "]":
+            self.state.focus_tool(1)
+            return
+        if char == "y":
+            self._copy_focused_tool()
             return
         if self.state.tasks_open:
             self._handle_task_key(char)
@@ -689,6 +714,14 @@ class TuiApp:
                 self._buffer += char
         self._refresh()
 
+    def _copy_focused_tool(self) -> None:
+        tool = self.state.focused_tool_item()
+        if tool is None:
+            self.state.set_notice("nenhuma ferramenta em foco ([ ])")
+            return
+        text = tool.output or tool.label or tool_title(tool.tool, tool.label)
+        self._copy_text(text)
+
     def _copy_last_assistant(self) -> None:
         for entry in reversed(self.state.entries):
             if entry.kind == "message" and entry.role == "assistant" and entry.text:
@@ -705,6 +738,22 @@ class TuiApp:
             sys.stdout.write(f"\x1b]52;c;{payload}\x07")
             sys.stdout.flush()
             self.state.set_notice("copiado para o clipboard")
+
+    async def _interrupt(self) -> None:
+        if self.audio is not None:
+            self.audio.flush()
+        try:
+            if self.room is None:
+                raise RuntimeError("sala não conectada")
+            payload = json.dumps({"v": 1, "type": "interrupt"}).encode("utf-8")
+            await self.room.local_participant.publish_data(
+                payload, reliable=True, topic=UI_DATA_TOPIC
+            )
+            self.state.set_notice("interrompido")
+        except Exception as exc:
+            self.state.error = f"Falha ao interromper: {exc}"[:160]
+            logger.debug("cannot interrupt the agent", exc_info=True)
+        self._refresh()
 
     async def _toggle_mic(self) -> None:
         enabled = not self.state.mic_on

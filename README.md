@@ -247,12 +247,16 @@ Keys:
 - `j` / `k` or arrows — select a cron job when the tasks panel is open;
   `p` pauses/resumes it and `r` runs it now. `R` refreshes the job list.
 - `d` — show/hide tool details (command and output).
+- `[` / `]` — focus a tool call; its command/output are shown and `y` copies
+  the focused tool output.
+- `?` — help overlay with every shortcut; `Esc` closes it.
 - `n` — start a new conversation; `c` reconnects after a dropped room.
 - `H` — refresh the Hermes/LiveKit/Docker health status.
 - `PgUp` / `PgDn` / arrows — scroll the transcript; `Home`/`End` jump to the
   top/bottom.
 - `Y` — copy the last assistant message via OSC 52.
-- `Esc` — flush queued playback locally.
+- `Esc` — interrupt Maya (stops the current speech/turn) and flushes local
+  playback.
 - `Ctrl+C` — quit.
 
 The conversation id is stored in `~/.cache/maya/tui-conversation` so the same

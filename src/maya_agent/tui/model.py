@@ -129,6 +129,8 @@ class TuiState:
     selected_job: int = 0
     tasks_open: bool = False
     details_open: bool = False
+    help_open: bool = False
+    focused_tool: str | None = None
     scroll_offset: int = 0
     health: HealthStatus | None = None
     health_problem: str | None = None
@@ -192,6 +194,37 @@ class TuiState:
     def toggle_details(self) -> None:
         self.details_open = not self.details_open
         self.bump()
+
+    def toggle_help(self) -> None:
+        self.help_open = not self.help_open
+        self.bump()
+
+    def close_help(self) -> None:
+        if not self.help_open:
+            return
+        self.help_open = False
+        self.bump()
+
+    def focus_tool(self, delta: int) -> None:
+        tools = [entry for entry in self.entries if isinstance(entry, ToolItem)]
+        if not tools:
+            if self.focused_tool is not None:
+                self.focused_tool = None
+                self.bump()
+            return
+        ids = [tool.id for tool in tools]
+        if self.focused_tool in ids:
+            index = (ids.index(self.focused_tool) + delta) % len(ids)
+        else:
+            index = 0 if delta >= 0 else len(ids) - 1
+        self.focused_tool = ids[index]
+        self.bump()
+
+    def focused_tool_item(self) -> ToolItem | None:
+        for entry in self.entries:
+            if isinstance(entry, ToolItem) and entry.id == self.focused_tool:
+                return entry
+        return None
 
     def move_job(self, delta: int) -> None:
         if not self.jobs:
