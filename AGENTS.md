@@ -16,10 +16,12 @@ uv run python -m livekit.agents download-files
 ./run.sh console
 ./run.sh dev
 ./run.sh ui
+./run.sh tui
 ./run.sh desktop
 cd frontend && npm install && npm run dev
 uv run pytest
 uvx ruff check .
+./scripts/install-command.sh   # installs ~/.local/bin/maya
 ```
 
 `run.sh` sets `LD_LIBRARY_PATH` from the pip-installed NVIDIA wheels before
@@ -63,6 +65,12 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   text, inline tool, approval and clarify events to the local web UI over a
   LiveKit data channel and participant attributes. Replays pending clarify
   prompts when a participant connects and handles `set_mic` from the browser.
+- `src/maya_agent/tui/`: terminal client (orb, transcript, expandable tool
+  details, clarify, approvals, background tasks, cron jobs, health banner).
+  It joins LiveKit as a client, consumes the same `UIBridge` data-channel
+  events as the web UI, publishes microphone audio and plays the agent track
+  through `sounddevice`, and posts clarify/approval/job decisions straight to
+  Hermes.
 - `src/maya_agent/ui_server.py`: local-only `aiohttp` server that mints LiveKit
   tokens, dispatches the `maya` agent, serves the built frontend, proxies Hermes
   history/approvals, and exposes a health endpoint. Never expose the Hermes or
@@ -124,9 +132,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   a healthy long turn with SSE keepalives is not cut at `HERMES_TIMEOUT_SECONDS`.
   When the stream is lost anyway, the watcher polls the transcript for the turn's
   final assistant row and speaks it.
-- The local web UI is a client only: audio and ephemeral state travel through
-  LiveKit, while Hermes remains the source of truth for transcript, tools and
-  memory. Never expose Hermes/ElevenLabs keys to the browser; mint short-lived
+- The local web UI and TUI are clients only: audio and ephemeral state travel
+  through LiveKit, while Hermes remains the source of truth for transcript,
+  tools and memory. The TUI must not get a separate agent path or LLM adapter. Never expose Hermes/ElevenLabs keys to the browser; mint short-lived
   LiveKit tokens in `ui_server.py`. Each conversation has a stable id in
   `localStorage`; the token server creates `MAYA_ROOM-<id>` and explicitly
   dispatches the `maya` agent. The UI loads history and resolves approvals

@@ -49,6 +49,8 @@ def test_defaults() -> None:
     assert settings.livekit.token_ttl_seconds == 3600
     assert settings.ui.host == "127.0.0.1"
     assert settings.ui.port == 8787
+    assert settings.tui.identity == "maya-tui"
+    assert settings.tui.conversation == ""
 
 
 def test_livekit_and_ui_can_be_overridden() -> None:
@@ -62,6 +64,8 @@ def test_livekit_and_ui_can_be_overridden() -> None:
             "MAYA_TOKEN_TTL_SECONDS": "600",
             "MAYA_UI_HOST": "0.0.0.0",
             "MAYA_UI_PORT": "9000",
+            "MAYA_TUI_IDENTITY": "terminal-user",
+            "MAYA_TUI_CONVERSATION": "sala-tui",
         }
     )
 
@@ -70,6 +74,8 @@ def test_livekit_and_ui_can_be_overridden() -> None:
     assert settings.livekit.token_ttl_seconds == 600
     assert settings.ui.host == "0.0.0.0"
     assert settings.ui.port == 9000
+    assert settings.tui.identity == "terminal-user"
+    assert settings.tui.conversation == "sala-tui"
 
 
 def test_ui_values_are_validated() -> None:

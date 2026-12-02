@@ -78,8 +78,7 @@ def test_observe_background_tool_result_ignores_sync_calls() -> None:
 
 def test_delegation_id_from_delivery() -> None:
     assert (
-        delegation_id_from_delivery("[ASYNC DELEGATION BATCH COMPLETE — deleg_xyz]")
-        == "deleg_xyz"
+        delegation_id_from_delivery("[ASYNC DELEGATION BATCH COMPLETE — deleg_xyz]") == "deleg_xyz"
     )
     assert delegation_id_from_delivery("nothing here") is None
 
@@ -380,3 +379,130 @@ async def test_watcher_coalesces_multiple_completions() -> None:
     assert results[0]["count"] == 2
     assert "one" in results[0]["text"] and "two" in results[0]["text"]
     await watcher.aclose()
+
+
+async def test_observe_tool_result_tracks_unknown_tool_name() -> None:
+    async def fetch() -> list[dict[str, Any]]:
+        return []
+
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=lambda event, payload: None,
+        fetch=fetch,
+        poll_seconds=0.01,
+    )
+    watcher.observe_tool_result("", _dispatch("deleg_unknown", ["goal"]))
+
+    items = watcher.background_items()
+    assert len(items) == 1
+    assert items[0]["run_id"] == "deleg_unknown"
+    await watcher.aclose()
+
+
+async def test_reconcile_discovers_running_delegation() -> None:
+    now = 1000.0
+    messages: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "role": "assistant",
+            "timestamp": now - 10,
+            "tool_calls": [{"id": "call-1", "function": {"name": "delegate_task"}}],
+        },
+        {
+            "id": 2,
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": _dispatch("deleg_recon", ["goal a", "goal b"]),
+        },
+    ]
+
+    async def fetch() -> list[dict[str, Any]]:
+        return list(messages)
+
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=lambda event, payload: None,
+        fetch=fetch,
+        poll_seconds=0.01,
+        max_wait_seconds=3600.0,
+        clock=lambda: now,
+    )
+    await watcher.reconcile()
+
+    items = watcher.background_items()
+    assert len(items) == 1
+    assert items[0]["run_id"] == "deleg_recon"
+    assert "2 tarefas" in items[0]["text"]
+    await watcher.aclose()
+
+
+async def test_reconcile_skips_completed_delegation() -> None:
+    now = 1000.0
+    messages: list[dict[str, Any]] = [
+        {
+            "id": 1,
+            "role": "assistant",
+            "timestamp": now - 10,
+            "tool_calls": [{"id": "call-1", "function": {"name": "delegate_task"}}],
+        },
+        {
+            "id": 2,
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": _dispatch("deleg_done", ["goal"]),
+        },
+        _delivery(delegation_id="deleg_done", message_id=3),
+    ]
+
+    async def fetch() -> list[dict[str, Any]]:
+        return list(messages)
+
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=lambda event, payload: None,
+        fetch=fetch,
+        poll_seconds=0.01,
+        max_wait_seconds=3600.0,
+        clock=lambda: now,
+    )
+    await watcher.reconcile()
+
+    assert watcher.active == 0
+    await watcher.aclose()
+
+
+async def test_background_result_carries_full_transcript() -> None:
+    messages: list[dict[str, Any]] = []
+    delivered = asyncio.Event()
+    payloads: list[dict[str, Any]] = []
+    long_summary = ("detalhe da pesquisa " * 120) + "link https://example.com/lampada"
+
+    async def fetch() -> list[dict[str, Any]]:
+        return list(messages)
+
+    def emit(event: str, payload: Any) -> None:
+        if event == "background_result":
+            payloads.append(payload)
+            delivered.set()
+
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=emit,
+        fetch=fetch,
+        poll_seconds=0.01,
+    )
+    watcher.observe_tool_result("delegate_task", _dispatch())
+    messages.append(_delivery(summary=long_summary, message_id=20))
+
+    await asyncio.wait_for(delivered.wait(), timeout=1.0)
+    await watcher.aclose()
+
+    payload = payloads[0]
+    assert "https://example.com/lampada" in payload["transcript"]
+    assert len(payload["transcript"]) > len(payload["text"])
+    assert "https://example.com/lampada" not in payload["text"]
+    assert payload["results"][0]["transcript"] == payload["transcript"]

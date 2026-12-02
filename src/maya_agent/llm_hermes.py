@@ -51,11 +51,14 @@ async def aiohttp_stream(
         sock_read=timeout,
     )
     try:
-        async with aiohttp.ClientSession(timeout=timeout_config) as session, session.post(
-            request.url,
-            json=request.payload,
-            headers=request.headers,
-        ) as response:
+        async with (
+            aiohttp.ClientSession(timeout=timeout_config) as session,
+            session.post(
+                request.url,
+                json=request.payload,
+                headers=request.headers,
+            ) as response,
+        ):
             if response.status != 200:
                 body = await response.text()
                 raise APIStatusError(
@@ -139,6 +142,7 @@ class HermesLLM(llm.LLM):
         self._max_background_turns = settings.max_background_turns
         self._clarify_task: asyncio.Task[None] | None = None
         self._tool_output_tasks: set[asyncio.Task[None]] = set()
+        self._reconcile_tasks: set[asyncio.Task[None]] = set()
         self._background_watcher: BackgroundCompletionWatcher | None = (
             BackgroundCompletionWatcher(
                 settings,
@@ -157,6 +161,9 @@ class HermesLLM(llm.LLM):
         for task in tuple(self._tool_output_tasks):
             task.cancel()
         self._tool_output_tasks.clear()
+        for task in tuple(self._reconcile_tasks):
+            task.cancel()
+        self._reconcile_tasks.clear()
         for task in tuple(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
@@ -207,25 +214,47 @@ class HermesLLM(llm.LLM):
         self._background_tasks[task] = {**info, "background": True}
         self._emit_background()
 
-    def _emit_background(self) -> None:
-        items = [
-            info
-            for info in self._background_tasks.values()
-            if info.get("background")
-        ]
+    def _background_items(self) -> list[dict[str, Any]]:
+        items = [info for info in self._background_tasks.values() if info.get("background")]
         watcher = getattr(self, "_background_watcher", None)
         if watcher is not None:
             items = [*items, *watcher.background_items()]
         merged: dict[Any, dict[str, Any]] = {}
         for item in items:
             merged.setdefault(item.get("run_id") or id(item), item)
-        items = list(merged.values())
-        self.emit("background", {"active": len(items), "items": items})
+        return list(merged.values())
+
+    def background_snapshot(self) -> dict[str, Any]:
+        items = self._background_items()
+        return {"active": len(items), "items": items}
+
+    def _emit_background(self) -> None:
+        snapshot = self.background_snapshot()
+        logger.debug("background tasks active=%d", snapshot["active"])
+        self.emit("background", snapshot)
 
     def observe_tool_output(self, tool: str, output: str) -> None:
         watcher = self._background_watcher
         if watcher is not None:
             watcher.observe_tool_result(tool, output)
+
+    def reconcile_background(self, delay: float = 0.0) -> None:
+        watcher = self._background_watcher
+        if watcher is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def runner() -> None:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            await watcher.reconcile()
+
+        task = loop.create_task(runner(), name="maya-hermes-background-reconcile")
+        self._reconcile_tasks.add(task)
+        task.add_done_callback(self._reconcile_tasks.discard)
 
     def watch_interrupted_turn(self, since: float, *, run_id: str = "") -> None:
         watcher = self._background_watcher
@@ -300,9 +329,7 @@ class HermesLLM(llm.LLM):
                 if isinstance(control, dict) and control.get("kind") == "clarify"
             ]
             current = {
-                str(prompt.get("prompt_id") or "")
-                for prompt in prompts
-                if prompt.get("prompt_id")
+                str(prompt.get("prompt_id") or "") for prompt in prompts if prompt.get("prompt_id")
             }
             for prompt in prompts:
                 prompt_id = str(prompt.get("prompt_id") or "")
@@ -353,9 +380,7 @@ class HermesLLM(llm.LLM):
             elif raw_output is not None:
                 output = json.dumps(raw_output, ensure_ascii=False, default=str)
             exit_code = parsed.get("exit_code")
-            error = bool(parsed.get("error")) or (
-                isinstance(exit_code, int) and exit_code != 0
-            )
+            error = bool(parsed.get("error")) or (isinstance(exit_code, int) and exit_code != 0)
         return {
             "toolCallId": tool_call_id,
             "tool": tool,
@@ -385,9 +410,7 @@ class HermesLLM(llm.LLM):
                             for item in data:
                                 if not isinstance(item, dict):
                                     continue
-                                result = self._tool_output_from_message(
-                                    item, tool_call_id, tool
-                                )
+                                result = self._tool_output_from_message(item, tool_call_id, tool)
                                 if result is not None:
                                     self.emit("tool_result", result)
                                     raw_content = item.get("content")
@@ -499,6 +522,8 @@ class HermesLLMStream(llm.LLMStream):
             if self._finish_reason is None:
                 self._recover_lost_turn()
             raise
+        finally:
+            self._hermes.reconcile_background(delay=1.0)
 
     def _recover_lost_turn(self) -> None:
         if not self._saw_server_event or self._finish_reason is not None:
@@ -646,6 +671,8 @@ class HermesLLMStream(llm.LLMStream):
                     tool_id,
                     tool_name if isinstance(tool_name, str) else "",
                 )
+                if isinstance(tool_name, str) and "delegate" in tool_name.lower():
+                    self._hermes.reconcile_background(delay=0.5)
             if not self._running_tools:
                 self._hermes.emit("progress_done", {})
             return

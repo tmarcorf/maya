@@ -56,6 +56,12 @@ maya/
 │       ├── session.py
 │       ├── stt_whisper.py
 │       ├── tts_elevenlabs.py
+│       ├── tui/             # terminal client (orb, transcript, tools)
+│       │   ├── app.py       # LiveKit room client + keybindings
+│       │   ├── audio.py     # microphone publishing + agent playback
+│       │   ├── model.py     # event reducer for the UI state
+│       │   ├── orb.py       # animated terminal orb
+│       │   └── render.py    # rich layout
 │       ├── ui_bridge.py     # LiveKit data channel + attributes
 │       └── ui_server.py     # token endpoint + static UI
 └── tests/
@@ -183,6 +189,7 @@ conversa” generates a new id and starts a clean room.
 ```bash
 docker compose up -d                 # LiveKit server
 ./run.sh ui                          # agent worker + UI token server
+./run.sh tui                         # agent worker + terminal client
 cd frontend && npm install && npm run dev
 ```
 
@@ -198,7 +205,61 @@ uv run python -m maya_agent.ui_server
 `./run.sh ui` starts the agent in `dev` mode and the UI server on
 `127.0.0.1:8787`. The UI is local-only by design. Approvals can be resolved
 inline; the local page at `http://127.0.0.1:8765/` remains as a fallback. The
-current MVP does **not** include cron controls yet.
+tasks panel lists background turns and cron jobs, with pause/resume and run
+actions.
+
+## Local TUI
+
+For a terminal-only client with the same orb, transcript, inline tools,
+clarifications, approvals, background tasks and cron jobs as the web UI:
+
+```bash
+docker compose up -d
+./run.sh tui
+```
+
+Instale o atalho global uma vez:
+
+```bash
+./scripts/install-command.sh   # cria ~/.local/bin/maya
+maya                            # funciona de qualquer diretório
+maya --help                     # lista os subcomandos
+```
+
+`./run.sh tui` starts the agent worker in `dev` mode and connects the TUI to a
+LiveKit room as a normal client. Audio goes through the local microphone and
+speakers (headphones avoid echo; the TUI does not apply browser-style echo
+cancellation). The agent worker log is written to `~/.cache/maya/tui-agent.log`.
+
+The TUI mirrors the desktop UI: expandable tool details (command, output,
+error and duration), a tasks panel with background turns and cron jobs
+(pause/resume/run), a health banner (Hermes/LiveKit/Docker), rotating thinking
+words, new-conversation/reconnect controls, transcript scrollback and OSC 52
+clipboard copy. Jobs and health are polled in the background like the web UI.
+
+Keys:
+
+- `m` — pause/resume the microphone.
+- `1`–`9` — answer a clarify card; `0` skips, `r` opens free-text reply, and
+  `Enter` confirms a multi-select.
+- `y` / `s` / `a` / `n` — approve once, for the session, always, or deny.
+- `t` — open/close the tasks panel (background + cron jobs).
+- `j` / `k` or arrows — select a cron job when the tasks panel is open;
+  `p` pauses/resumes it and `r` runs it now. `R` refreshes the job list.
+- `d` — show/hide tool details (command and output).
+- `n` — start a new conversation; `c` reconnects after a dropped room.
+- `H` — refresh the Hermes/LiveKit/Docker health status.
+- `PgUp` / `PgDn` / arrows — scroll the transcript; `Home`/`End` jump to the
+  top/bottom.
+- `Y` — copy the last assistant message via OSC 52.
+- `Esc` — flush queued playback locally.
+- `Ctrl+C` — quit.
+
+The conversation id is stored in `~/.cache/maya/tui-conversation` so the same
+Hermes transcript is resumed across runs. Override with
+`MAYA_TUI_CONVERSATION=<id>` and the participant identity with
+`MAYA_TUI_IDENTITY=<name>`. The TUI talks to Hermes directly for history,
+clarify, approval, jobs and health, so it does not need the local web UI server.
 
 ## Desktop launcher (packaging test)
 
@@ -316,6 +377,8 @@ Maya registers no local tools. Hermes executes everything:
 ./run.sh console                 # console with CUDA configured
 ./run.sh dev                     # dev mode connected to LiveKit
 ./run.sh ui                      # agent dev mode + local UI server
+./run.sh tui                     # agent dev mode + terminal client
+maya                             # same as ./run.sh tui, from anywhere
 ./run.sh desktop                 # native desktop window (starts services)
 cd frontend && npm run dev       # UI dev server (http://localhost:5173)
 uv run pytest                    # tests

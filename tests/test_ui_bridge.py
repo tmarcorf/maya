@@ -255,13 +255,9 @@ def test_bridge_streams_assistant_text_before_final_item() -> None:
     assert starts[0]["role"] == "assistant"
     assert "".join(event["text"] for event in deltas) == "Olá mundo"
     assert [event["text"] for event in ends] == ["Olá", " mundo"]
-    assert any(
-        event["type"] == "tool" and event["toolCallId"] == "call-1"
-        for event in events
-    )
+    assert any(event["type"] == "tool" and event["toolCallId"] == "call-1" for event in events)
     assert not any(
-        event["type"] == "transcript" and event.get("text") == "Olá mundo"
-        for event in events
+        event["type"] == "transcript" and event.get("text") == "Olá mundo" for event in events
     )
 
 
@@ -285,9 +281,7 @@ def test_bridge_replays_pending_clarify_on_participant_connected() -> None:
     room.emit("participant_connected", SimpleNamespace(identity="new-user"))
 
     clarify_events = [
-        event
-        for event in room.local_participant.events[count:]
-        if event["type"] == "clarify"
+        event for event in room.local_participant.events[count:] if event["type"] == "clarify"
     ]
     assert clarify_events[0]["request_id"] == "question-1"
 
@@ -420,3 +414,63 @@ def test_bridge_forwards_approval_with_execution_generation() -> None:
         "choices": ["once", "deny"],
         "execution_generation": 7,
     }
+
+
+def test_bridge_replays_background_snapshot() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    llm.background_snapshot = lambda: {  # type: ignore[attr-defined]
+        "active": 1,
+        "items": [{"run_id": "deleg_1", "text": "2 tarefas: verificar", "started_at": 1.0}],
+    }
+
+    bridge = UIBridge(room, session, llm)
+    bridge.attach()
+
+    events = room.local_participant.events
+    assert any(event.get("type") == "background" and event.get("active") == 1 for event in events)
+
+    before = len(events)
+    room.emit("participant_connected", SimpleNamespace(identity="user"))
+    replay = events[before:]
+    assert any(event.get("type") == "background" for event in replay)
+    background = next(event for event in replay if event.get("type") == "background")
+    assert background["items"][0]["run_id"] == "deleg_1"
+
+
+def test_bridge_reconciles_background_on_attach_and_connect() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    calls: list[int] = []
+    llm.reconcile_background = lambda: calls.append(1)  # type: ignore[attr-defined]
+    llm.background_snapshot = lambda: {"active": 0, "items": []}  # type: ignore[attr-defined]
+
+    bridge = UIBridge(room, session, llm)
+    bridge.attach()
+    assert calls
+
+    before = len(calls)
+    room.emit("participant_connected", SimpleNamespace(identity="user"))
+    assert len(calls) > before
+
+
+def test_bridge_prefers_full_background_transcript() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit(
+        "background_result",
+        {
+            "id": "background-11",
+            "text": "Resumo curto.",
+            "transcript": "Resultado completo com link https://example.com/lampada",
+        },
+    )
+
+    event = room.local_participant.events[-1]
+    assert event["type"] == "transcript"
+    assert event["text"] == "Resultado completo com link https://example.com/lampada"

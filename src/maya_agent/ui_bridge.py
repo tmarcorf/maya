@@ -92,6 +92,7 @@ class UIBridge:
         self._llm.on("content", self._on_content_delta)
         self._llm.on("content_done", self._on_content_done)
         self._publish_state()
+        self._sync_background()
 
     def _on_agent_state(self, event: Any) -> None:
         state = getattr(event, "new_state", None)
@@ -199,6 +200,35 @@ class UIBridge:
         self._publish_state()
         for payload in tuple(self._pending_clarify.values()):
             self._emit(self._clarify_event(payload))
+        self._sync_background()
+
+    def _sync_background(self) -> None:
+        reconcile = getattr(self._llm, "reconcile_background", None)
+        if callable(reconcile):
+            try:
+                reconcile()
+            except Exception:
+                logger.debug("failed to reconcile background tasks", exc_info=True)
+        self._replay_background()
+
+    def _replay_background(self) -> None:
+        snapshot = getattr(self._llm, "background_snapshot", None)
+        if not callable(snapshot):
+            return
+        try:
+            payload = snapshot()
+        except Exception:
+            logger.debug("failed to read background snapshot", exc_info=True)
+            return
+        if not isinstance(payload, dict):
+            return
+        self._emit(
+            {
+                "type": "background",
+                "active": int(payload.get("active") or 0),
+                "items": payload.get("items") or [],
+            }
+        )
 
     def _on_approval(self, payload: dict[str, Any]) -> None:
         self._emit(
@@ -241,7 +271,9 @@ class UIBridge:
     def _on_background_result(self, payload: Any) -> None:
         if not isinstance(payload, dict):
             return
-        text = payload.get("text")
+        text = payload.get("transcript")
+        if not isinstance(text, str) or not text.strip():
+            text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
             return
         self._emit(

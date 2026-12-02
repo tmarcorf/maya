@@ -89,6 +89,12 @@ class UISettings:
 
 
 @dataclass(frozen=True, slots=True)
+class TuiSettings:
+    identity: str
+    conversation: str
+
+
+@dataclass(frozen=True, slots=True)
 class AppSettings:
     maya: MayaSettings
     whisper: WhisperSettings
@@ -97,6 +103,7 @@ class AppSettings:
     turn: TurnSettings
     livekit: LiveKitSettings
     ui: UISettings
+    tui: TuiSettings
 
 
 def _env(env: Mapping[str, str], name: str, default: str = "") -> str:
@@ -291,6 +298,13 @@ def _load_ui_settings(env: Mapping[str, str]) -> UISettings:
     )
 
 
+def _load_tui_settings(env: Mapping[str, str]) -> TuiSettings:
+    return TuiSettings(
+        identity=_env(env, "MAYA_TUI_IDENTITY", "maya-tui") or "maya-tui",
+        conversation=_env(env, "MAYA_TUI_CONVERSATION", ""),
+    )
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
     source = os.environ if env is None else env
     language = _normalize_language(_env(source, "MAYA_LANGUAGE", "pt-BR") or "pt-BR")
@@ -306,4 +320,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> AppSettings:
         turn=_load_turn_settings(source),
         livekit=_load_livekit_settings(source),
         ui=_load_ui_settings(source),
+        tui=_load_tui_settings(source),
     )

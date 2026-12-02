@@ -19,6 +19,10 @@ dependencies = [
     "nvidia-cudnn-cu12==9.28.1.4",
     "nvidia-cuda-runtime-cu12==12.9.79",
     "python-dotenv==1.2.4",
+    "numpy==2.5.5; python_version >= '3.12'",
+    "numpy==2.4.6; python_version < '3.12'",
+    "rich==15.0.0",
+    "sounddevice==0.5.6",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +32,7 @@ desktop = ["pywebview[qt]==6.2.1"]
 maya-agent = "maya_agent.agent:main"
 maya-ui = "maya_agent.ui_server:main"
 maya-desktop = "maya_agent.desktop:main"
+maya-tui = "maya_agent.tui.app:main"
 
 [dependency-groups]
 dev = [

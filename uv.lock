@@ -1290,10 +1290,14 @@ dependencies = [
     { name = "livekit-agents" },
     { name = "livekit-plugins-elevenlabs" },
     { name = "livekit-plugins-silero" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "nvidia-cublas-cu12" },
     { name = "nvidia-cuda-runtime-cu12" },
     { name = "nvidia-cudnn-cu12" },
     { name = "python-dotenv" },
+    { name = "rich" },
+    { name = "sounddevice" },
 ]
 
 [package.optional-dependencies]
@@ -1316,11 +1320,15 @@ requires-dist = [
     { name = "livekit-agents", specifier = "==1.9.0" },
     { name = "livekit-plugins-elevenlabs", specifier = "==1.9.0" },
     { name = "livekit-plugins-silero", specifier = "==1.9.0" },
+    { name = "numpy", marker = "python_full_version < '3.12'", specifier = "==2.4.6" },
+    { name = "numpy", marker = "python_full_version >= '3.12'", specifier = "==2.5.5" },
     { name = "nvidia-cublas-cu12", specifier = "==12.9.3.13" },
     { name = "nvidia-cuda-runtime-cu12", specifier = "==12.9.79" },
     { name = "nvidia-cudnn-cu12", specifier = "==9.28.1.4" },
     { name = "python-dotenv", specifier = "==1.2.4" },
     { name = "pywebview", extras = ["qt"], marker = "extra == 'desktop'", specifier = "==6.2.1" },
+    { name = "rich", specifier = "==15.0.0" },
+    { name = "sounddevice", specifier = "==0.5.6" },
 ]
 provides-extras = ["desktop"]
 
