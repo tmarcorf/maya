@@ -87,6 +87,7 @@ class UIBridge:
         self._llm.on("error", self._on_error)
         self._llm.on("cancelled", self._on_cancelled)
         self._llm.on("background", self._on_background)
+        self._llm.on("background_result", self._on_background_result)
         self._llm.on("content_started", self._on_content_started)
         self._llm.on("content", self._on_content_delta)
         self._llm.on("content_done", self._on_content_done)
@@ -234,6 +235,24 @@ class UIBridge:
                 "type": "background",
                 "active": int(payload.get("active") or 0),
                 "items": payload.get("items") or [],
+            }
+        )
+
+    def _on_background_result(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return
+        self._emit(
+            {
+                "type": "transcript",
+                "id": payload.get("id") or f"background-{uuid4().hex}",
+                "role": "assistant",
+                "text": text.strip(),
+                "timestamp": time.time(),
+                "final": True,
+                "interrupted": False,
             }
         )
 

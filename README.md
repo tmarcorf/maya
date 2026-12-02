@@ -107,6 +107,25 @@ curl -H "Authorization: Bearer $API_SERVER_KEY" \
   http://127.0.0.1:8642/p/maya-voice/v1/models
 ```
 
+When the gateway serves several profiles (`gateway.multiplex_profiles: true`),
+the API-server listener belongs to the `default` profile. Detached
+`delegate_task` completions for Maya are delivered only if a default-bot route
+names `maya-voice` as the receiver of its API chats. Add this to the **default**
+profile's `~/.hermes/config.yaml` and restart the gateway:
+
+```yaml
+gateway:
+  multiplex_profiles: true
+  profile_routes:
+    - name: maya-api-server
+      platform: api_server
+      profile: maya-voice
+```
+
+Without it, Hermes keeps the completion in `pending` (the log says
+"Async completion held: the api_server bot of profile 'default' ... is not
+connected") and the client never receives a delivery row.
+
 The weather plugin (`hermes -p maya-voice plugins install weather`) is optional
 and heavy: some paths require Rust. Without it, weather is resolved via web
 search.
@@ -223,6 +242,20 @@ LiveKit and Hermes into one installer is a separate packaging step.
 - Interrupted turns keep running in Hermes; at most
   `HERMES_MAX_BACKGROUND_TURNS` (default 3) run at once, and the oldest is
   cancelled beyond that.
+- Detached `delegate_task(background=true)` units do not produce a model wake
+  turn. Hermes appends an `async_delegation_complete` delivery row to the
+  transcript; Maya tracks the dispatched `delegation_id` and polls
+  `GET /api/sessions/{id}/messages` for that row, then speaks the summarized
+  result out of band (`HERMES_BACKGROUND_WATCH`, poll interval
+  `HERMES_BACKGROUND_POLL_SECONDS`, give-up horizon
+  `HERMES_BACKGROUND_MAX_WAIT_SECONDS`). The tasks panel shows the tracked units
+  while they run.
+- The streaming request has no total deadline: a long turn that keeps sending
+  tool progress or SSE keepalives is not cut at `HERMES_TIMEOUT_SECONDS`. Only a
+  genuinely silent stream is aborted, after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`.
+  If the stream is lost anyway (idle timeout, network drop, user interrupt),
+  Hermes keeps running the turn; Maya watches the transcript for the final
+  assistant row (`finish_reason=stop`) and speaks that result when it lands.
 - If Hermes is down, Maya speaks a short error and retries once.
 
 ## Local STT

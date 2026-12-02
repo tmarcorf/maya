@@ -52,6 +52,9 @@ class HermesSettings:
     stream_idle_timeout_seconds: float = 60.0
     max_background_turns: int = 3
     approval_ttl_seconds: float = 300.0
+    background_watch_enabled: bool = True
+    background_poll_seconds: float = 2.0
+    background_max_wait_seconds: float = 3600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +228,18 @@ def _load_hermes_settings(env: Mapping[str, str]) -> HermesSettings:
     if not 10 <= approval_ttl_seconds <= 3600:
         raise ValueError("HERMES_APPROVAL_TTL_SECONDS must be between 10 and 3600")
 
+    background_poll_seconds = _env_float(env, "HERMES_BACKGROUND_POLL_SECONDS", 2.0)
+    if not 0.25 <= background_poll_seconds <= 30:
+        raise ValueError("HERMES_BACKGROUND_POLL_SECONDS must be between 0.25 and 30")
+
+    background_max_wait_seconds = _env_float(
+        env, "HERMES_BACKGROUND_MAX_WAIT_SECONDS", 3600.0
+    )
+    if not 30 <= background_max_wait_seconds <= 21600:
+        raise ValueError(
+            "HERMES_BACKGROUND_MAX_WAIT_SECONDS must be between 30 and 21600"
+        )
+
     return HermesSettings(
         base_url=base_url,
         api_key=_require(_env(env, "HERMES_API_KEY"), "HERMES_API_KEY"),
@@ -237,6 +252,9 @@ def _load_hermes_settings(env: Mapping[str, str]) -> HermesSettings:
         stream_idle_timeout_seconds=stream_idle_timeout_seconds,
         max_background_turns=max_background_turns,
         approval_ttl_seconds=approval_ttl_seconds,
+        background_watch_enabled=_env_bool(env, "HERMES_BACKGROUND_WATCH", True),
+        background_poll_seconds=background_poll_seconds,
+        background_max_wait_seconds=background_max_wait_seconds,
     )
 
 

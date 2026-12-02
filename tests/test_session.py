@@ -114,6 +114,7 @@ class FakeHandle:
 
 class FakeSession(FakeEmitter):
     agent_state = "thinking"
+    user_state = "listening"
 
     def __init__(self) -> None:
         super().__init__()
@@ -229,6 +230,42 @@ async def test_cancelled_interrupts_progress_speech(monkeypatch) -> None:
     hermes.emit("cancelled", {})
 
     assert handle.interrupted is True
+
+
+async def test_background_result_is_spoken_out_of_band() -> None:
+    hermes = FakeEmitter()
+    session = FakeSession()
+    session.agent_state = "listening"
+    broker = FakeBroker()
+    attach_hermes_handlers(session, hermes, broker)  # type: ignore[arg-type]
+
+    hermes.emit("background_result", {"text": "Terminou uma tarefa em segundo plano."})
+    await asyncio.sleep(0.01)
+
+    assert session.spoken == [
+        (
+            "Terminou uma tarefa em segundo plano.",
+            {"add_to_chat_ctx": False, "allow_interruptions": True},
+        )
+    ]
+
+
+async def test_background_result_waits_for_user_to_finish(monkeypatch) -> None:
+    monkeypatch.setattr("maya_agent.session.BACKGROUND_ANNOUNCE_POLL_SECONDS", 0.001)
+    hermes = FakeEmitter()
+    session = FakeSession()
+    session.agent_state = "listening"
+    session.user_state = "speaking"
+    broker = FakeBroker()
+    attach_hermes_handlers(session, hermes, broker)  # type: ignore[arg-type]
+
+    hermes.emit("background_result", {"text": "Pronto."})
+    await asyncio.sleep(0.01)
+    assert session.spoken == []
+
+    session.user_state = "listening"
+    await asyncio.sleep(0.01)
+    assert session.spoken and session.spoken[0][0] == "Pronto."
 
 
 async def test_progress_done_interrupts_progress_speech(monkeypatch) -> None:
