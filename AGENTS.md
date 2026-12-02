@@ -41,7 +41,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
 - `src/maya_agent/background_watcher.py`: tracks detached
   `delegate_task(background=true)` dispatches and polls the Hermes session
   transcript for their `async_delegation_complete` delivery rows, then speaks a
-  short summary out of band. Hermes intentionally runs no model wake turn for
+  short summary out of band. It also follows a foreground turn whose SSE stream
+  was lost (idle timeout or interrupt) until its final assistant row
+  (`finish_reason=stop`) lands. Hermes intentionally runs no model wake turn for
   stateless API sessions, so the client owns this step.
 - `src/maya_agent/approvals.py`: local approval page and `notify-send` fallback
   for `approval.request` events. Posts decisions to
@@ -117,7 +119,11 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   unattended voice runs.
 - Interrupted turns keep running in Hermes in the background, capped by
   `HERMES_MAX_BACKGROUND_TURNS`; the oldest is cancelled beyond the cap. A silent
-  SSE stream is aborted after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`.
+  SSE stream is aborted after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`. The streaming
+  HTTP request has no total deadline (only per-read idle + connect timeouts), so
+  a healthy long turn with SSE keepalives is not cut at `HERMES_TIMEOUT_SECONDS`.
+  When the stream is lost anyway, the watcher polls the transcript for the turn's
+  final assistant row and speaks it.
 - The local web UI is a client only: audio and ephemeral state travel through
   LiveKit, while Hermes remains the source of truth for transcript, tools and
   memory. Never expose Hermes/ElevenLabs keys to the browser; mint short-lived

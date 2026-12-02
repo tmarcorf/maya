@@ -42,7 +42,14 @@ async def aiohttp_stream(
     request: HermesRequest,
     timeout: float,
 ) -> AsyncIterator[AsyncIterable[bytes]]:
-    timeout_config = aiohttp.ClientTimeout(total=timeout, connect=10.0, sock_read=None)
+    # A turn may legitimately run for minutes while Hermes executes tools. The
+    # per-event idle timeout in ``_consume`` is the liveness guard; a total
+    # request timeout would cut a healthy long stream (keepalives included).
+    timeout_config = aiohttp.ClientTimeout(
+        total=None,
+        connect=10.0,
+        sock_read=timeout,
+    )
     try:
         async with aiohttp.ClientSession(timeout=timeout_config) as session, session.post(
             request.url,
@@ -209,12 +216,26 @@ class HermesLLM(llm.LLM):
         watcher = getattr(self, "_background_watcher", None)
         if watcher is not None:
             items = [*items, *watcher.background_items()]
+        merged: dict[Any, dict[str, Any]] = {}
+        for item in items:
+            merged.setdefault(item.get("run_id") or id(item), item)
+        items = list(merged.values())
         self.emit("background", {"active": len(items), "items": items})
 
     def observe_tool_output(self, tool: str, output: str) -> None:
         watcher = self._background_watcher
         if watcher is not None:
             watcher.observe_tool_result(tool, output)
+
+    def watch_interrupted_turn(self, since: float, *, run_id: str = "") -> None:
+        watcher = self._background_watcher
+        if watcher is not None:
+            watcher.watch_interrupted_turn(since, run_id=run_id)
+
+    def cancel_interrupted_turn_watch(self) -> None:
+        watcher = self._background_watcher
+        if watcher is not None:
+            watcher.cancel_interrupted_turns()
 
     @property
     def model(self) -> str:
@@ -444,9 +465,13 @@ class HermesLLMStream(llm.LLMStream):
         self._tool_labels: dict[str, str] = {}
         self._tool_emoji: dict[str, str] = {}
         self._turn_started_at = time.time()
+        self._last_activity_at = self._turn_started_at
+        self._finish_reason: str | None = None
+        self._saw_server_event = False
         self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
 
     async def _run(self) -> None:
+        self._hermes.cancel_interrupted_turn_watch()
         request = self._hermes.build_request(self._chat_ctx)
         task = asyncio.create_task(
             self._run_stream(request),
@@ -466,9 +491,20 @@ class HermesLLMStream(llm.LLMStream):
                     "text": self._last_user_text(),
                 },
             )
+            self._recover_lost_turn()
             self._hermes.emit("cancelled", {})
             logger.info("Maya turn interrupted; Hermes continues in the background")
             raise
+        except APIConnectionError:
+            if self._finish_reason is None:
+                self._recover_lost_turn()
+            raise
+
+    def _recover_lost_turn(self) -> None:
+        if not self._saw_server_event or self._finish_reason is not None:
+            return
+        since = max(0.0, self._last_activity_at - 5.0)
+        self._hermes.watch_interrupted_turn(since, run_id=self._chunk_id)
 
     def _last_user_text(self) -> str | None:
         for item in reversed(self._chat_ctx.items):
@@ -506,6 +542,7 @@ class HermesLLMStream(llm.LLMStream):
                     retryable=not self._event_ch.output_sent,
                 ) from exc
 
+            self._last_activity_at = time.time()
             line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
             if line.startswith("event:"):
                 event = line[6:].strip()
@@ -529,6 +566,7 @@ class HermesLLMStream(llm.LLMStream):
             return
         if not isinstance(payload, dict):
             return
+        self._saw_server_event = True
 
         if event == "hermes.tool.progress":
             self._on_tool_progress(payload)
@@ -546,7 +584,11 @@ class HermesLLMStream(llm.LLMStream):
 
         choices = payload.get("choices")
         if isinstance(choices, list) and choices:
-            delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            finish_reason = choice.get("finish_reason")
+            if isinstance(finish_reason, str) and finish_reason:
+                self._finish_reason = finish_reason
+            delta = choice.get("delta")
             if isinstance(delta, dict):
                 content = delta.get("content")
                 if isinstance(content, str) and content:

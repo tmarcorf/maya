@@ -36,6 +36,9 @@ _MARKDOWN = re.compile(r"\*{2,}|_{2,}|`+|^#{1,6}\s*|>+|\|+", re.MULTILINE)
 _WHITESPACE = re.compile(r"\s+")
 
 
+FINAL_FINISH_REASONS = frozenset({"stop", "length", "error", "content_filter"})
+
+
 @dataclass(slots=True)
 class TrackedTask:
     delegation_id: str
@@ -49,6 +52,13 @@ class TrackedTask:
         if len(self.goals) == 1:
             return self.goals[0]
         return f"{len(self.goals)} tarefas: {self.goals[0]}"
+
+
+@dataclass(slots=True)
+class InterruptedTurn:
+    since: float
+    started_at: float
+    run_id: str
 
 
 @dataclass(slots=True)
@@ -234,6 +244,28 @@ def spoken_summary(content: str, display_kind: str, goals: tuple[str, ...] = ())
     return _truncate(spoken, MAX_SPOKEN_CHARS)
 
 
+def _message_order(message: dict[str, Any]) -> tuple[float, float]:
+    timestamp = message.get("timestamp")
+    raw_id = message.get("id")
+    try:
+        ordered_at = float(timestamp) if isinstance(timestamp, (int, float)) else 0.0
+    except (TypeError, ValueError):
+        ordered_at = 0.0
+    try:
+        ordered_id = float(raw_id) if isinstance(raw_id, (int, float)) else float(str(raw_id))
+    except (TypeError, ValueError):
+        ordered_id = 0.0
+    return ordered_at, ordered_id
+
+
+def spoken_turn_summary(content: str) -> str:
+    """Speak the final assistant message of a turn whose live stream was lost."""
+    clean = _clean_text(content or "")
+    if not clean:
+        return "A tarefa em segundo plano terminou."
+    return _truncate(clean, MAX_SPOKEN_CHARS)
+
+
 class BackgroundCompletionWatcher:
     """Polls the Hermes session transcript for detached task completions.
 
@@ -272,6 +304,7 @@ class BackgroundCompletionWatcher:
         )
         self._clock = clock
         self._tasks: dict[str, TrackedTask] = {}
+        self._turns: dict[str, InterruptedTurn] = {}
         self._seen: collections.OrderedDict[str, None] = collections.OrderedDict()
         self._loop_task: asyncio.Task[None] | None = None
         self._closed = False
@@ -280,8 +313,12 @@ class BackgroundCompletionWatcher:
     def active(self) -> int:
         return len(self._tasks)
 
+    @property
+    def _has_work(self) -> bool:
+        return bool(self._tasks or self._turns)
+
     def background_items(self) -> list[dict[str, Any]]:
-        return [
+        items = [
             {
                 "run_id": task.delegation_id,
                 "text": task.label,
@@ -290,6 +327,16 @@ class BackgroundCompletionWatcher:
             }
             for task in self._tasks.values()
         ]
+        items.extend(
+            {
+                "run_id": turn.run_id or key,
+                "text": "Turno em background",
+                "started_at": turn.started_at,
+                "background": True,
+            }
+            for key, turn in self._turns.items()
+        )
+        return items
 
     def observe_tool_result(self, tool: str, output: str) -> None:
         if self._closed or tool != "delegate_task":
@@ -308,6 +355,33 @@ class BackgroundCompletionWatcher:
         self._notify_tasks()
         self._ensure_loop()
 
+    def watch_interrupted_turn(self, since: float, *, run_id: str = "") -> None:
+        """Follow a turn whose live SSE stream was lost until its final row lands.
+
+        Hermes keeps an interrupted turn running server-side. The eventual
+        assistant message is in the transcript with ``finish_reason='stop'``;
+        Maya speaks it instead of losing it with the dead stream.
+        """
+        if self._closed:
+            return
+        key = f"turn-{since:.3f}"
+        if key in self._turns:
+            return
+        now = self._clock()
+        self._turns[key] = InterruptedTurn(
+            since=max(0.0, since),
+            started_at=now,
+            run_id=run_id,
+        )
+        self._notify_tasks()
+        self._ensure_loop()
+
+    def cancel_interrupted_turns(self) -> None:
+        """A new foreground turn supersedes recovery of earlier ones."""
+        if self._turns:
+            self._turns.clear()
+            self._notify_tasks()
+
     async def aclose(self) -> None:
         self._closed = True
         task = self._loop_task
@@ -317,10 +391,11 @@ class BackgroundCompletionWatcher:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         self._tasks.clear()
+        self._turns.clear()
         self._notify_tasks()
 
     def _ensure_loop(self) -> None:
-        if self._closed or self._loop_task is not None or not self._tasks:
+        if self._closed or self._loop_task is not None or not self._has_work:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -344,11 +419,11 @@ class BackgroundCompletionWatcher:
 
     async def _run(self) -> None:
         first = True
-        while not self._closed and self._tasks:
+        while not self._closed and self._has_work:
             if not first and self._poll_seconds > 0:
                 await asyncio.sleep(self._poll_seconds)
             first = False
-            if self._closed or not self._tasks:
+            if self._closed or not self._has_work:
                 break
             try:
                 messages = await self._fetch_messages()
@@ -357,11 +432,12 @@ class BackgroundCompletionWatcher:
                 messages = []
             self._accept(messages)
             self._expire()
-            if not self._tasks:
+            if not self._has_work:
                 break
         self._notify_tasks()
 
     def _accept(self, messages: list[dict[str, Any]]) -> None:
+        messages = sorted(messages, key=_message_order)
         results: list[CompletionResult] = []
         for message in messages:
             if not isinstance(message, dict):
@@ -390,6 +466,50 @@ class BackgroundCompletionWatcher:
                     content=content,
                 )
             )
+
+        if self._turns:
+            min_since = min(turn.since for turn in self._turns.values())
+            for message in messages:
+                if not isinstance(message, dict) or message.get("role") != "assistant":
+                    continue
+                if str(message.get("finish_reason") or "") not in FINAL_FINISH_REASONS:
+                    continue
+                message_id = str(message.get("id") or "").strip()
+                if not message_id or message_id in self._seen:
+                    continue
+                content = message.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                timestamp = message.get("timestamp")
+                if not isinstance(timestamp, (int, float)):
+                    continue
+                if timestamp < min_since:
+                    self._remember(message_id)
+                    continue
+                match_key = next(
+                    (
+                        key
+                        for key, turn in sorted(
+                            self._turns.items(), key=lambda item: item[1].since
+                        )
+                        if turn.since <= timestamp
+                    ),
+                    None,
+                )
+                if match_key is None:
+                    continue
+                self._turns.pop(match_key, None)
+                self._remember(message_id)
+                results.append(
+                    CompletionResult(
+                        delegation_id="",
+                        message_id=message_id,
+                        display_kind="turn_complete",
+                        text=spoken_turn_summary(content),
+                        content=content,
+                    )
+                )
+
         if not results:
             return
         self._notify_tasks()
@@ -432,6 +552,20 @@ class BackgroundCompletionWatcher:
             )
             self._tasks.pop(delegation_id, None)
         if expired:
+            self._notify_tasks()
+
+        stale_turns = [
+            key
+            for key, turn in self._turns.items()
+            if now - turn.started_at > self._max_wait
+        ]
+        for key in stale_turns:
+            logger.warning(
+                "interrupted turn produced no final assistant row within %.0fs",
+                self._max_wait,
+            )
+            self._turns.pop(key, None)
+        if stale_turns:
             self._notify_tasks()
 
     def _notify_tasks(self) -> None:

@@ -250,6 +250,12 @@ LiveKit and Hermes into one installer is a separate packaging step.
   `HERMES_BACKGROUND_POLL_SECONDS`, give-up horizon
   `HERMES_BACKGROUND_MAX_WAIT_SECONDS`). The tasks panel shows the tracked units
   while they run.
+- The streaming request has no total deadline: a long turn that keeps sending
+  tool progress or SSE keepalives is not cut at `HERMES_TIMEOUT_SECONDS`. Only a
+  genuinely silent stream is aborted, after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`.
+  If the stream is lost anyway (idle timeout, network drop, user interrupt),
+  Hermes keeps running the turn; Maya watches the transcript for the final
+  assistant row (`finish_reason=stop`) and speaks that result when it lands.
 - If Hermes is down, Maya speaks a short error and retries once.
 
 ## Local STT

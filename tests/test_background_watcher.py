@@ -246,6 +246,107 @@ async def test_watcher_expires_undelivered_tasks() -> None:
     await watcher.aclose()
 
 
+def _assistant_final(
+    message_id: int,
+    *,
+    content: str = "Terminei o trabalho em segundo plano.",
+    timestamp: float = 1001.0,
+    finish_reason: str = "stop",
+) -> dict[str, Any]:
+    return {
+        "id": message_id,
+        "role": "assistant",
+        "content": content,
+        "timestamp": timestamp,
+        "finish_reason": finish_reason,
+    }
+
+
+async def test_watcher_recovers_interrupted_turn() -> None:
+    messages: list[dict[str, Any]] = []
+    delivered = asyncio.Event()
+    results: list[dict[str, Any]] = []
+
+    async def fetch() -> list[dict[str, Any]]:
+        return list(messages)
+
+    def emit(event: str, payload: Any) -> None:
+        if event == "background_result":
+            results.append(payload)
+            delivered.set()
+
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=emit,
+        fetch=fetch,
+        poll_seconds=0.01,
+    )
+    watcher.watch_interrupted_turn(995.0, run_id="chatcmpl-1")
+    messages.append(_assistant_final(20, content="**Pronto.** O resultado é 42."))
+    await asyncio.wait_for(delivered.wait(), timeout=1.0)
+
+    assert results[0]["results"][0]["display_kind"] == "turn_complete"
+    assert results[0]["text"] == "Pronto. O resultado é 42."
+    await watcher.aclose()
+
+
+async def test_watcher_ignores_interim_and_old_turn_rows() -> None:
+    messages: list[dict[str, Any]] = [
+        _assistant_final(10, content="antigo", timestamp=900.0),
+        _assistant_final(11, content="parcial", timestamp=1001.0, finish_reason="tool_calls"),
+    ]
+    delivered = asyncio.Event()
+    results: list[dict[str, Any]] = []
+
+    async def fetch() -> list[dict[str, Any]]:
+        return list(messages)
+
+    def emit(event: str, payload: Any) -> None:
+        if event == "background_result":
+            results.append(payload)
+            delivered.set()
+
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=emit,
+        fetch=fetch,
+        poll_seconds=0.01,
+    )
+    watcher.watch_interrupted_turn(1000.0)
+    await asyncio.sleep(0.05)
+    assert results == []
+
+    messages.append(_assistant_final(12, content="final"))
+    await asyncio.wait_for(delivered.wait(), timeout=1.0)
+
+    assert results[0]["text"] == "final"
+    await watcher.aclose()
+
+
+async def test_watcher_cancel_interrupted_turns() -> None:
+    messages = [_assistant_final(20)]
+    emitted: list[dict[str, Any]] = []
+
+    async def fetch() -> list[dict[str, Any]]:
+        return list(messages)
+
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=lambda event, payload: emitted.append(payload),
+        fetch=fetch,
+        poll_seconds=0.01,
+    )
+    watcher.watch_interrupted_turn(995.0)
+    watcher.cancel_interrupted_turns()
+    await asyncio.sleep(0.05)
+
+    assert emitted == []
+    await watcher.aclose()
+
+
 async def test_watcher_coalesces_multiple_completions() -> None:
     messages: list[dict[str, Any]] = []
     delivered = asyncio.Event()

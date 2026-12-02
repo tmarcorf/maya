@@ -10,6 +10,7 @@ import pytest
 from livekit.agents import APIConnectionError, APIConnectOptions, llm
 from livekit.agents.llm.chat_context import Instructions
 
+from maya_agent.background_watcher import BackgroundCompletionWatcher
 from maya_agent.config import HermesSettings
 from maya_agent.llm_hermes import (
     HermesLLM,
@@ -73,6 +74,48 @@ def test_build_request_uses_session_key_override() -> None:
     request = hermes.build_request(ctx)
 
     assert request.headers["X-Hermes-Session-Key"] == "alice"
+
+
+async def test_stream_timeout_has_no_total_deadline(monkeypatch) -> None:
+    from maya_agent import llm_hermes
+
+    captured: dict = {}
+
+    class FakeTimeout:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    class FakeResponse:
+        status = 200
+        content = ()
+
+        async def __aenter__(self) -> FakeResponse:
+            return self
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    class FakeSession:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+        def post(self, *args: object, **kwargs: object) -> FakeResponse:
+            return FakeResponse()
+
+    monkeypatch.setattr(llm_hermes.aiohttp, "ClientTimeout", FakeTimeout)
+    monkeypatch.setattr(llm_hermes.aiohttp, "ClientSession", FakeSession)
+    request = HermesRequest(url="http://hermes", headers={}, payload={})
+
+    async with llm_hermes.aiohttp_stream(request, 180.0) as content:
+        assert content == ()
+
+    assert captured == {"total": None, "connect": 10.0, "sock_read": 180.0}
 
 
 async def test_iter_sse_lines_handles_coalesced_and_split_chunks() -> None:
@@ -591,6 +634,57 @@ def test_tool_output_is_forwarded_to_background_watcher() -> None:
     hermes.observe_tool_output("delegate_task", '{"status":"dispatched"}')
 
     assert calls == [("delegate_task", '{"status":"dispatched"}')]
+
+
+async def test_stream_recovers_turn_after_idle_timeout(monkeypatch) -> None:
+    messages = [
+        {
+            "id": 20,
+            "role": "assistant",
+            "content": "Resposta final",
+            "timestamp": 1001.0,
+            "finish_reason": "stop",
+        }
+    ]
+
+    async def fetch() -> list[dict]:
+        return list(messages)
+
+    emitted: list[tuple[str, dict]] = []
+    watcher = BackgroundCompletionWatcher(
+        _settings(),
+        session_id="room-1",
+        emit=lambda event, payload: emitted.append((event, payload)),
+        fetch=fetch,
+        poll_seconds=0.01,
+    )
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    hermes._background_watcher = watcher
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="oi")
+    stream = hermes.chat(
+        chat_ctx=ctx,
+        tools=[],
+        conn_options=APIConnectOptions(max_retry=0),
+    )
+
+    async def failing_run_stream(request: HermesRequest) -> None:
+        stream._saw_server_event = True
+        stream._last_activity_at = 1000.0
+        raise APIConnectionError("Hermes stream idle for 60s", retryable=False)
+
+    monkeypatch.setattr(stream, "_run_stream", failing_run_stream)
+
+    with pytest.raises(APIConnectionError):
+        await stream._run()
+    for _ in range(100):
+        if emitted:
+            break
+        await asyncio.sleep(0.01)
+
+    assert emitted and emitted[0][0] == "background_result"
+    assert emitted[0][1]["text"] == "Resposta final"
+    await hermes.aclose()
 
 
 async def test_background_turns_are_capped() -> None:
