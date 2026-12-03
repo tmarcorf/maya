@@ -83,8 +83,10 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   `screenshots`, and `cache` roots, and exposes a health endpoint. Never expose
   the Hermes or ElevenLabs keys to the browser.
 - `src/maya_agent/desktop.py`: native window launcher (pywebview/Qt). Starts
-  LiveKit if needed, runs the UI server and agent worker, and stops them when the
-  window closes. It is a packaging test, not a standalone bundle.
+  Docker Desktop if the daemon is down, brings up the LiveKit container with
+  `docker compose up -d`, runs the UI server and agent worker, and stops the Maya
+  processes when the window closes (Docker/LiveKit stay up). It is a packaging
+  test, not a standalone bundle.
 - `frontend/`: React + Vite local UI (orb, transcript, inline tools/approvals).
 - `packaging/` and `scripts/install-desktop.sh`: icon and desktop-entry install.
 - `prompts/maya.md`: ephemeral voice-format contract, resolved through

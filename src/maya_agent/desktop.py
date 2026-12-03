@@ -44,6 +44,79 @@ def wait_for(url: str, timeout: float, interval: float = 0.5) -> bool:
     return False
 
 
+def docker_daemon_ready(docker: str) -> bool:
+    try:
+        result = subprocess.run(
+            [docker, "info"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def wait_for_docker(docker: str, timeout: float = 120.0, interval: float = 1.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if docker_daemon_ready(docker):
+            return True
+        time.sleep(interval)
+    return False
+
+
+def start_docker_desktop(docker: str) -> None:
+    logger.info("Docker daemon is down; starting Docker Desktop")
+
+    try:
+        result = subprocess.run(
+            [docker, "desktop", "start"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+        )
+        if result.returncode == 0:
+            return
+        logger.warning("docker desktop start returned %s", result.returncode)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("docker desktop start failed: %s", exc)
+
+    systemctl = shutil.which("systemctl")
+    if systemctl is not None:
+        try:
+            result = subprocess.run(
+                [systemctl, "--user", "start", "docker-desktop"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=120,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("systemctl docker-desktop start failed: %s", exc)
+        else:
+            if result.returncode == 0:
+                return
+            logger.warning(
+                "systemctl docker-desktop start returned %s", result.returncode
+            )
+
+    desktop_bin = Path("/opt/docker-desktop/bin/docker-desktop")
+    if desktop_bin.is_file():
+        try:
+            subprocess.Popen(
+                [str(desktop_bin)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return
+        except OSError as exc:
+            logger.warning("failed to launch Docker Desktop binary: %s", exc)
+
+
 def ensure_livekit(settings: AppSettings) -> bool:
     url = f"{livekit_http_url(settings.livekit.url).rstrip('/')}/"
     if http_ready(url):
@@ -56,26 +129,34 @@ def ensure_livekit(settings: AppSettings) -> bool:
             "Inicie o LiveKit e tente novamente."
         )
 
-    daemon = subprocess.run(
-        [docker, "info"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if daemon.returncode != 0:
-        raise RuntimeError(
-            "O Docker Desktop não está rodando. Abra o Docker Desktop e tente novamente."
-        )
+    if not docker_daemon_ready(docker):
+        start_docker_desktop(docker)
+        if not wait_for_docker(docker):
+            raise RuntimeError(
+                "Não consegui iniciar o Docker Desktop automaticamente. "
+                "Abra o Docker Desktop e tente novamente."
+            )
 
     logger.info("starting LiveKit with docker compose")
-    subprocess.run(
-        [docker, "compose", "up", "-d"],
-        cwd=PROJECT_ROOT,
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return wait_for(url, timeout=60.0)
+    try:
+        compose = subprocess.run(
+            [docker, "compose", "up", "-d"],
+            cwd=PROJECT_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("docker compose up failed: %s", exc)
+        compose = None
+    if compose is not None and compose.returncode != 0:
+        logger.warning(
+            "docker compose up returned %s: %s",
+            compose.returncode,
+            (compose.stderr or compose.stdout or "").strip()[:1000],
+        )
+    return wait_for(url, timeout=90.0)
 
 
 def prepare_cuda_env() -> None:

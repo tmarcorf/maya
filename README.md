@@ -281,8 +281,9 @@ For a local desktop entry point:
 ```
 
 This opens Maya in a native Qt window, starts the UI server and agent worker,
-starts LiveKit through Docker if needed, and stops the services when the window
-closes. To add it to the application menu:
+starts Docker Desktop and the LiveKit container if needed, and stops the Maya
+services when the window closes. Docker Desktop and the LiveKit container stay
+running so the next launch is fast. To add it to the application menu:
 
 ```bash
 ./scripts/install-desktop.sh

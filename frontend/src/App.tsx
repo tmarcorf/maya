@@ -5,6 +5,7 @@ import { Orb, type OrbState, type Theme } from "./Orb";
 import { ClarifyCard } from "./components/ClarifyCard";
 import { CopyButton } from "./components/CopyButton";
 import { ImageGallery } from "./components/ImageGallery";
+import { MarkdownText } from "./components/MarkdownText";
 import { ToolGroup } from "./components/ToolRow";
 import { extractImages, stripImageReferences } from "./lib/images";
 
@@ -506,7 +507,7 @@ function MessageText({ text }: { text: string }) {
   return (
     <>
       {images.length > 0 && <ImageGallery images={images} />}
-      {body && <p>{body}</p>}
+      {body && <MarkdownText text={body} />}
     </>
   );
 }
