@@ -3,11 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 from livekit.agents import APIConnectionError, APIConnectOptions, APIStatusError, llm
@@ -16,12 +18,22 @@ from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 
 from .background_watcher import BackgroundCompletionWatcher
 from .config import HermesSettings
+from .media_refs import has_image_reference
 
 logger = logging.getLogger("maya.hermes")
 
 PROGRESS_THROTTLE_SECONDS = 10.0
 CLARIFY_POLL_SECONDS = 0.5
 CLARIFY_TIMEOUT_SECONDS = 120.0
+FINAL_TRANSCRIPT_LIMIT = 20
+FINAL_TRANSCRIPT_ATTEMPTS = 6
+FINAL_TRANSCRIPT_DELAY_SECONDS = 0.3
+FINAL_FINISH_REASONS = frozenset({"stop", "length", "error", "content_filter"})
+PROCESS_TERMINAL_STATUSES = frozenset(
+    {"exited", "failed", "error", "cancelled", "canceled", "killed", "not_found"}
+)
+PROCESS_RECONCILE_LIMIT = 200
+PROCESS_ID_RE = re.compile(r"proc_[A-Za-z0-9]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +131,101 @@ def build_hermes_messages(
     return messages
 
 
+def _parse_tool_payload(raw: str) -> dict[str, Any] | None:
+    current = (raw or "").strip()
+    for _ in range(3):
+        if not current.startswith("{"):
+            return None
+        try:
+            parsed = json.loads(current)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        nested = parsed.get("output")
+        if isinstance(nested, str) and nested.strip().startswith("{"):
+            current = nested.strip()
+            continue
+        return parsed
+    return None
+
+
+def _tool_call_metadata(
+    messages: list[dict[str, Any]],
+) -> dict[str, list[dict[str, str]]]:
+    calls: dict[str, list[dict[str, str]]] = {}
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        tool_calls = message.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            continue
+        for call in tool_calls:
+            if not isinstance(call, dict):
+                continue
+            function = call.get("function")
+            if not isinstance(function, dict):
+                continue
+            call_id = str(call.get("id") or call.get("call_id") or "")
+            if not call_id:
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    parsed = json.loads(arguments)
+                except json.JSONDecodeError:
+                    parsed = None
+            else:
+                parsed = arguments if isinstance(arguments, dict) else None
+            if not isinstance(parsed, dict):
+                continue
+            nested_calls = parsed.get("calls")
+            if isinstance(nested_calls, list):
+                for nested in nested_calls:
+                    if not isinstance(nested, dict):
+                        continue
+                    nested_args = nested.get("arguments")
+                    if isinstance(nested_args, str):
+                        try:
+                            nested_args = json.loads(nested_args)
+                        except json.JSONDecodeError:
+                            nested_args = None
+                    if not isinstance(nested_args, dict):
+                        continue
+                    calls.setdefault(call_id, []).append(
+                        {
+                            "name": str(nested.get("name") or ""),
+                            "command": str(
+                                nested_args.get("command")
+                                or nested_args.get("code")
+                                or ""
+                            ),
+                            "session_id": str(nested_args.get("session_id") or ""),
+                        }
+                    )
+                continue
+            calls.setdefault(call_id, []).append(
+                {
+                    "name": str(function.get("name") or ""),
+                    "command": str(parsed.get("command") or parsed.get("code") or ""),
+                    "session_id": str(parsed.get("session_id") or ""),
+                }
+            )
+    return calls
+
+
+def _select_tool_call(
+    calls: dict[str, list[dict[str, str]]],
+    call_id: str,
+    tool_name: str,
+) -> dict[str, str]:
+    candidates = calls.get(call_id, [])
+    return next(
+        (candidate for candidate in candidates if candidate["name"] == tool_name),
+        candidates[0] if candidates else {},
+    )
+
+
 class HermesLLM(llm.LLM):
     def __init__(
         self,
@@ -140,6 +247,10 @@ class HermesLLM(llm.LLM):
         self._max_background_turns = settings.max_background_turns
         self._clarify_task: asyncio.Task[None] | None = None
         self._tool_output_tasks: set[asyncio.Task[None]] = set()
+        self._final_transcript_tasks: set[asyncio.Task[None]] = set()
+        self._capture_final_transcript = False
+        self._processes: dict[str, dict[str, Any]] = {}
+        self._reconcile_task: asyncio.Task[None] | None = None
         self._background_watcher: BackgroundCompletionWatcher | None = (
             BackgroundCompletionWatcher(
                 settings,
@@ -158,6 +269,9 @@ class HermesLLM(llm.LLM):
         for task in tuple(self._tool_output_tasks):
             task.cancel()
         self._tool_output_tasks.clear()
+        for task in tuple(self._final_transcript_tasks):
+            task.cancel()
+        self._final_transcript_tasks.clear()
         for task in tuple(self._background_tasks):
             task.cancel()
         self._background_tasks.clear()
@@ -208,7 +322,7 @@ class HermesLLM(llm.LLM):
         self._background_tasks[task] = {**info, "background": True}
         self._emit_background()
 
-    def _emit_background(self) -> None:
+    def _background_items(self) -> list[dict[str, Any]]:
         items = [
             info
             for info in self._background_tasks.values()
@@ -217,16 +331,122 @@ class HermesLLM(llm.LLM):
         watcher = getattr(self, "_background_watcher", None)
         if watcher is not None:
             items = [*items, *watcher.background_items()]
+        items = [*items, *self._processes.values()]
         merged: dict[Any, dict[str, Any]] = {}
         for item in items:
             merged.setdefault(item.get("run_id") or id(item), item)
-        items = list(merged.values())
+        return list(merged.values())
+
+    def _emit_background(self) -> None:
+        items = self._background_items()
         self.emit("background", {"active": len(items), "items": items})
 
-    def observe_tool_output(self, tool: str, output: str) -> None:
+    def background_snapshot(self) -> dict[str, Any]:
+        items = self._background_items()
+        return {"active": len(items), "items": items}
+
+    def reconcile_background(self) -> None:
+        if self._reconcile_task is not None and not self._reconcile_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._reconcile_task = loop.create_task(
+            self._reconcile_process_history(),
+            name="maya-hermes-process-reconcile",
+        )
+
+    async def _reconcile_process_history(self) -> None:
+        try:
+            messages = await self._fetch_recent_messages(limit=PROCESS_RECONCILE_LIMIT)
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            logger.debug("process history reconcile failed", exc_info=True)
+            return
+        self._apply_process_history(messages)
+        self._emit_background()
+
+    def _apply_process_history(self, messages: list[dict[str, Any]]) -> None:
+        calls = _tool_call_metadata(messages)
+        ordered: list[tuple[float, float, dict[str, Any]]] = []
+        for index, message in enumerate(messages):
+            if not isinstance(message, dict):
+                continue
+            timestamp = message.get("timestamp")
+            ordered_at = float(timestamp) if isinstance(timestamp, (int, float)) else 0.0
+            ordered.append((ordered_at, float(index), message))
+        for _, _, message in sorted(ordered, key=lambda row: (row[0], row[1])):
+            if message.get("role") != "tool":
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                continue
+            payload = _parse_tool_payload(content)
+            if payload is None:
+                continue
+            call = _select_tool_call(
+                calls,
+                str(message.get("tool_call_id") or ""),
+                str(message.get("tool_name") or ""),
+            )
+            self._absorb_process_payload(
+                payload,
+                call.get("session_id", ""),
+                call.get("command", ""),
+                started_at=float(message.get("timestamp") or time.time()),
+            )
+
+    def observe_tool_output(
+        self,
+        tool: str,
+        output: str,
+        *,
+        label: str | None = None,
+        session_id: str = "",
+    ) -> None:
         watcher = self._background_watcher
         if watcher is not None:
             watcher.observe_tool_result(tool, output)
+        payload = _parse_tool_payload(output)
+        if payload is not None:
+            self._absorb_process_payload(payload, session_id, label or "")
+
+    def _absorb_process_payload(
+        self,
+        payload: dict[str, Any],
+        fallback_session_id: str,
+        fallback_command: str,
+        *,
+        started_at: float | None = None,
+    ) -> None:
+        processes = payload.get("processes")
+        if isinstance(processes, list):
+            for process in processes:
+                if isinstance(process, dict):
+                    self._absorb_process_payload(process, "", fallback_command)
+            return
+        session_id = str(payload.get("session_id") or fallback_session_id or "").strip()
+        if not session_id:
+            match = PROCESS_ID_RE.search(fallback_command)
+            session_id = match.group(0) if match else ""
+        if not session_id.startswith("proc_"):
+            return
+        status = str(payload.get("status") or "").strip().lower()
+        if status in PROCESS_TERMINAL_STATUSES:
+            if self._processes.pop(session_id, None) is not None:
+                self._emit_background()
+            return
+        command = str(payload.get("command") or "").strip() or fallback_command.strip()
+        if not command and status not in {"running", "timeout", "interrupted"}:
+            return
+        self._processes[session_id] = {
+            "run_id": session_id,
+            "text": command or "Processo em background",
+            "started_at": started_at or time.time(),
+            "background": True,
+            "kind": "process",
+        }
+        self._emit_background()
 
     def watch_interrupted_turn(self, since: float, *, run_id: str = "") -> None:
         watcher = self._background_watcher
@@ -237,6 +457,78 @@ class HermesLLM(llm.LLM):
         watcher = self._background_watcher
         if watcher is not None:
             watcher.cancel_interrupted_turns()
+
+    def enable_final_transcript_capture(self) -> None:
+        self._capture_final_transcript = True
+
+    def _start_final_transcript_capture(self, since: float) -> None:
+        if not self._capture_final_transcript:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(
+            self._capture_final_transcript_text(since),
+            name="maya-hermes-final-transcript",
+        )
+        self._final_transcript_tasks.add(task)
+        task.add_done_callback(self._final_transcript_tasks.discard)
+
+    async def _capture_final_transcript_text(self, since: float) -> None:
+        baseline = max(0.0, since - 0.1)
+        for _ in range(FINAL_TRANSCRIPT_ATTEMPTS):
+            await asyncio.sleep(FINAL_TRANSCRIPT_DELAY_SECONDS)
+            try:
+                messages = await self._fetch_recent_messages()
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                logger.debug("final transcript fetch failed", exc_info=True)
+                continue
+            candidates: list[tuple[float, str]] = []
+            for message in messages:
+                if not isinstance(message, dict) or message.get("role") != "assistant":
+                    continue
+                if str(message.get("finish_reason") or "") not in FINAL_FINISH_REASONS:
+                    continue
+                timestamp = message.get("timestamp")
+                if not isinstance(timestamp, (int, float)) or timestamp < baseline:
+                    continue
+                content = message.get("content")
+                if not isinstance(content, str) or not has_image_reference(content):
+                    continue
+                candidates.append((float(timestamp), content))
+            if candidates:
+                _, text = max(candidates, key=lambda item: item[0])
+                self.emit("final_transcript", {"text": text, "since": since})
+                return
+
+    async def _fetch_recent_messages(
+        self,
+        limit: int = FINAL_TRANSCRIPT_LIMIT,
+    ) -> list[dict[str, Any]]:
+        base = self._settings.base_url.rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+        url = f"{base}/api/sessions/{quote(self._session_id, safe='')}/messages"
+        timeout = aiohttp.ClientTimeout(total=5.0)
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.get(
+                url,
+                headers={"Authorization": f"Bearer {self._settings.api_key}"},
+                params={
+                    "limit": str(limit),
+                    "order": "latest",
+                },
+            ) as response,
+        ):
+            if response.status != 200:
+                return []
+            payload = await response.json()
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            return []
+        return [message for message in data if isinstance(message, dict)]
 
     @property
     def active_run_id(self) -> str | None:
@@ -357,11 +649,16 @@ class HermesLLM(llm.LLM):
                 self.emit("clarify_done", {"request_id": request_id})
             await asyncio.sleep(CLARIFY_POLL_SECONDS)
 
-    def _start_tool_output_fetch(self, tool_call_id: str, tool: str) -> None:
+    def _start_tool_output_fetch(
+        self,
+        tool_call_id: str,
+        tool: str,
+        label: str | None = None,
+    ) -> None:
         if not tool_call_id or tool == "clarify":
             return
         task = asyncio.create_task(
-            self._fetch_tool_output(tool_call_id, tool),
+            self._fetch_tool_output(tool_call_id, tool, label),
             name="maya-hermes-tool-output",
         )
         self._tool_output_tasks.add(task)
@@ -406,7 +703,12 @@ class HermesLLM(llm.LLM):
             "error": error,
         }
 
-    async def _fetch_tool_output(self, tool_call_id: str, tool: str) -> None:
+    async def _fetch_tool_output(
+        self,
+        tool_call_id: str,
+        tool: str,
+        label: str | None = None,
+    ) -> None:
         base = self._settings.base_url.rstrip("/")
         api_base = base[:-3] if base.endswith("/v1") else base
         url = f"{api_base}/api/sessions/{self._session_id}/messages"
@@ -425,6 +727,7 @@ class HermesLLM(llm.LLM):
                         payload = await response.json()
                         data = payload.get("data") if isinstance(payload, dict) else None
                         if isinstance(data, list):
+                            calls = _tool_call_metadata(data)
                             for item in data:
                                 if not isinstance(item, dict):
                                     continue
@@ -434,11 +737,14 @@ class HermesLLM(llm.LLM):
                                 if result is not None:
                                     self.emit("tool_result", result)
                                     raw_content = item.get("content")
+                                    call = _select_tool_call(calls, tool_call_id, tool)
                                     self.observe_tool_output(
                                         tool,
                                         raw_content
                                         if isinstance(raw_content, str)
                                         else result.get("output", ""),
+                                        label=label,
+                                        session_id=call.get("session_id", ""),
                                     )
                                     return
             except (aiohttp.ClientError, TimeoutError, ValueError):
@@ -580,6 +886,8 @@ class HermesLLMStream(llm.LLMStream):
             self._hermes._settings.timeout_seconds,
         ) as lines:
             await self._consume(iter_sse_lines(lines))
+        if not self._stop_requested:
+            self._hermes._start_final_transcript_capture(self._turn_started_at)
         self._hermes._cancel_clarify_poll(notify=True)
         if not self._cancelled:
             self._hermes.emit("content_done", {"id": self._chunk_id})
@@ -705,6 +1013,7 @@ class HermesLLMStream(llm.LLMStream):
                 self._hermes._start_tool_output_fetch(
                     tool_id,
                     tool_name if isinstance(tool_name, str) else "",
+                    label if isinstance(label, str) else None,
                 )
             if not self._running_tools:
                 self._hermes.emit("progress_done", {})

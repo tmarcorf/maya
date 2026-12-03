@@ -37,14 +37,20 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   Hermes API server, sends only the latest user turn, sets
   `X-Hermes-Session-Id`/`X-Hermes-Session-Key`, polls the run status for
   `clarify` prompts that the SSE stream does not forward, and reads the session
-  transcript for live tool output after each tool completes.
+  transcript for live tool output after each tool completes. After a turn it
+  also reads the persisted final assistant row: Hermes strips `MEDIA:` tags from
+  the display stream, so the stored row is what carries image references to the
+  UI.
 - `src/maya_agent/background_watcher.py`: tracks detached
   `delegate_task(background=true)` dispatches and polls the Hermes session
   transcript for their `async_delegation_complete` delivery rows, then speaks a
   short summary out of band. It also follows a foreground turn whose SSE stream
   was lost (idle timeout or interrupt) until its final assistant row
   (`finish_reason=stop`) lands. Hermes intentionally runs no model wake turn for
-  stateless API sessions, so the client owns this step.
+  stateless API sessions, so the client owns this step. `llm_hermes.py` also
+  tracks `terminal(background=true)` processes from tool results (including the
+  `process_manage` exit/status rows) for the tasks panel, and reconciles recent
+  transcript rows on connect.
 - `src/maya_agent/approvals.py`: local approval page and `notify-send` fallback
   for `approval.request` events. Posts decisions to
   `/v1/runs/{run_id}/approval`. Resolution requires a per-process token and a
@@ -65,8 +71,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   prompts when a participant connects and handles `set_mic` from the browser.
 - `src/maya_agent/ui_server.py`: local-only `aiohttp` server that mints LiveKit
   tokens, dispatches the `maya` agent, serves the built frontend, proxies Hermes
-  history/approvals, and exposes a health endpoint. Never expose the Hermes or
-  ElevenLabs keys to the browser.
+  history/approvals, serves image files under the Hermes profile `images`,
+  `screenshots`, and `cache` roots, and exposes a health endpoint. Never expose
+  the Hermes or ElevenLabs keys to the browser.
 - `src/maya_agent/desktop.py`: native window launcher (pywebview/Qt). Starts
   LiveKit if needed, runs the UI server and agent worker, and stops them when the
   window closes. It is a packaging test, not a standalone bundle.

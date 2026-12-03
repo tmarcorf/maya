@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 
 import { CopyButton } from "./CopyButton";
+import { ImageGallery } from "./ImageGallery";
 import { ToolIcon } from "./ToolIcon";
+import { extractImages } from "../lib/images";
 import { toolMeta, toolTitle } from "../lib/tool-meta";
 
 export type ToolRowData = {
@@ -27,6 +29,7 @@ function ToolRow({ item, forceOpen }: { item: ToolRowData; forceOpen?: boolean }
   const meta = toolMeta(item.tool);
   const canExpand = Boolean(item.label?.trim() || item.output?.trim());
   const title = toolTitle(item.tool, item.label);
+  const images = extractImages(`${item.label ?? ""}\n${item.output ?? ""}`);
 
   useEffect(() => {
     if (forceOpen !== undefined) setExpanded(forceOpen);
@@ -66,6 +69,7 @@ function ToolRow({ item, forceOpen }: { item: ToolRowData; forceOpen?: boolean }
           </span>
         )}
       </button>
+      {images.length > 0 && <ImageGallery images={images} />}
       {expanded && (item.label || item.output) && (
         <div className="tool-row-details">
           {item.label && (

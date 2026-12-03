@@ -304,6 +304,99 @@ def test_bridge_streams_assistant_text_before_final_item() -> None:
     )
 
 
+def test_bridge_attaches_images_from_final_item_to_streamed_message() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit("content_started", {})
+    llm.emit("content", {"id": "hermes", "text": "Prontas."})
+    llm.emit("content_done", {})
+    stream_id = next(
+        event["id"]
+        for event in room.local_participant.events
+        if event["type"] == "transcript_start"
+    )
+    final_text = "Prontas.\n\nMEDIA:/tmp/maya/gato1.jpg"
+
+    session.emit(
+        "conversation_item_added",
+        SimpleNamespace(
+            item=SimpleNamespace(
+                id="final",
+                role="assistant",
+                raw_text_content=final_text,
+                interrupted=False,
+            )
+        ),
+    )
+
+    ends = [
+        event
+        for event in room.local_participant.events
+        if event["type"] == "transcript_end"
+    ]
+    assert ends[-1] == {
+        "v": 1,
+        "type": "transcript_end",
+        "id": stream_id,
+        "text": final_text,
+        "interrupted": False,
+    }
+
+
+def test_bridge_ignores_final_images_without_a_matching_stream() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    session.emit(
+        "conversation_item_added",
+        SimpleNamespace(
+            item=SimpleNamespace(
+                id="final",
+                role="assistant",
+                raw_text_content="MEDIA:/tmp/maya/gato1.jpg",
+                interrupted=False,
+            )
+        ),
+    )
+
+    assert not any(
+        event["type"] == "transcript_end"
+        for event in room.local_participant.events
+    )
+
+
+def test_bridge_updates_streamed_message_with_captured_final_images() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    llm.emit("content_started", {})
+    llm.emit("content", {"id": "hermes", "text": "Prontas."})
+    llm.emit("content_done", {})
+    stream_id = next(
+        event["id"]
+        for event in room.local_participant.events
+        if event["type"] == "transcript_start"
+    )
+    final_text = "Prontas.\n\nMEDIA:/tmp/maya/gato1.jpg"
+
+    llm.emit("final_transcript", {"text": final_text, "since": 1000.0})
+
+    assert room.local_participant.events[-1] == {
+        "v": 1,
+        "type": "transcript_end",
+        "id": stream_id,
+        "text": final_text,
+        "interrupted": False,
+    }
+
+
 def test_bridge_replays_pending_clarify_on_participant_connected() -> None:
     room = FakeRoom()
     session = FakeSession()

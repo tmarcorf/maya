@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from livekit import api
 
 from maya_agent.config import load_settings
 from maya_agent.ui_server import (
     conversation_room,
     hermes_api_base,
+    hermes_media_roots,
     hermes_run_approval_url,
     hermes_run_clarify_url,
     livekit_http_url,
     mint_token,
     normalize_conversation_id,
     normalize_identity,
+    resolve_media_path,
 )
 
 
@@ -85,3 +89,39 @@ def test_mint_token_accepts_a_custom_room() -> None:
     ).verify(token)
 
     assert claims.video.room == "maya-ui-test"
+
+
+def test_media_roots_include_profile_media_directories(tmp_path: Path) -> None:
+    settings = _settings()
+
+    roots = hermes_media_roots(settings, hermes_home=tmp_path)
+
+    assert tmp_path.resolve() / "profiles" / "maya-voice" / "cache" in roots
+    assert tmp_path.resolve() / "cache" in roots
+
+
+def test_resolve_media_path_allows_profile_cache_images(tmp_path: Path) -> None:
+    settings = _settings()
+    image = tmp_path / "profiles" / "maya-voice" / "cache" / "images" / "shot.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+
+    assert resolve_media_path(settings, str(image), hermes_home=tmp_path) == image.resolve()
+
+
+def test_resolve_media_path_rejects_paths_outside_media_roots(tmp_path: Path) -> None:
+    settings = _settings()
+    secret = tmp_path / "secrets" / "shot.png"
+    secret.parent.mkdir(parents=True)
+    secret.write_bytes(b"png")
+
+    assert resolve_media_path(settings, str(secret), hermes_home=tmp_path) is None
+
+
+def test_resolve_media_path_rejects_unsupported_files(tmp_path: Path) -> None:
+    settings = _settings()
+    text = tmp_path / "profiles" / "maya-voice" / "cache" / "notes.txt"
+    text.parent.mkdir(parents=True)
+    text.write_text("not an image")
+
+    assert resolve_media_path(settings, str(text), hermes_home=tmp_path) is None

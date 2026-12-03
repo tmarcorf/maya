@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 from datetime import timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import aiohttp
@@ -24,6 +26,16 @@ CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 JOB_ACTIONS = {"pause", "resume", "run"}
+HERMES_PROFILE_PATH_RE = re.compile(r"^/p/([^/]+)")
+MEDIA_CONTENT_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
+MEDIA_MAX_BYTES = 25 * 1024 * 1024
 
 
 def normalize_identity(raw: str | None) -> str:
@@ -53,6 +65,54 @@ def livekit_http_url(raw: str) -> str:
 def hermes_api_base(settings: AppSettings) -> str:
     base = settings.hermes.base_url.rstrip("/")
     return base[:-3] if base.endswith("/v1") else base
+
+
+def hermes_profile_name(settings: AppSettings) -> str | None:
+    match = HERMES_PROFILE_PATH_RE.match(urlsplit(settings.hermes.base_url).path)
+    return match.group(1) if match else None
+
+
+def hermes_media_roots(
+    settings: AppSettings,
+    *,
+    hermes_home: Path | None = None,
+) -> list[Path]:
+    home = hermes_home or Path(
+        os.environ.get("HERMES_HOME", "").strip() or Path.home() / ".hermes"
+    )
+    root = home.expanduser().resolve()
+    candidates = [root / "images", root / "screenshots", root / "cache"]
+    profile = hermes_profile_name(settings)
+    if profile:
+        profile_home = root / "profiles" / profile
+        candidates = [
+            profile_home / "images",
+            profile_home / "screenshots",
+            profile_home / "cache",
+            *candidates,
+        ]
+    return [path.resolve() for path in candidates]
+
+
+def resolve_media_path(
+    settings: AppSettings,
+    raw_path: str | None,
+    *,
+    hermes_home: Path | None = None,
+) -> Path | None:
+    value = (raw_path or "").strip()
+    if not value or len(value) > 4096:
+        return None
+    try:
+        target = Path(value).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    if target.suffix.lower() not in MEDIA_CONTENT_TYPES:
+        return None
+    roots = hermes_media_roots(settings, hermes_home=hermes_home)
+    if not any(target == root or root in target.parents for root in roots):
+        return None
+    return target
 
 
 def hermes_run_approval_url(settings: AppSettings, run_id: str) -> str:
@@ -177,6 +237,7 @@ def build_ui_app(settings: AppSettings) -> web.Application:
     app.router.add_post("/api/runs/{run_id}/clarify", handle_run_clarify)
     app.router.add_get("/api/jobs", handle_list_jobs)
     app.router.add_post("/api/jobs/{job_id}/{action}", handle_job_action)
+    app.router.add_get("/api/media", handle_media)
     if FRONTEND_DIST.is_dir():
         app.router.add_get("/", handle_index)
         app.router.add_static("/", FRONTEND_DIST)
@@ -381,6 +442,26 @@ async def _docker_status() -> str:
         return "ok" if code == 0 else "down"
     except (TimeoutError, OSError):
         return "down"
+
+
+async def handle_media(request: web.Request) -> web.Response:
+    settings: AppSettings = request.app["settings"]
+    target = resolve_media_path(settings, request.query.get("path"))
+    if target is None:
+        return web.json_response({"error": "media not available"}, status=403)
+    try:
+        if not target.is_file():
+            return web.json_response({"error": "media not found"}, status=404)
+        if target.stat().st_size > MEDIA_MAX_BYTES:
+            return web.json_response({"error": "media too large"}, status=413)
+        data = await asyncio.to_thread(target.read_bytes)
+    except OSError:
+        return web.json_response({"error": "media not found"}, status=404)
+    return web.Response(
+        body=data,
+        content_type=MEDIA_CONTENT_TYPES[target.suffix.lower()],
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 async def handle_health(request: web.Request) -> web.Response:

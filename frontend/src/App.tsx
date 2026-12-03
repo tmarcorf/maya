@@ -4,7 +4,9 @@ import { Room, RoomEvent, Track } from "livekit-client";
 import { Orb, type OrbState, type Theme } from "./Orb";
 import { ClarifyCard } from "./components/ClarifyCard";
 import { CopyButton } from "./components/CopyButton";
+import { ImageGallery } from "./components/ImageGallery";
 import { ToolGroup } from "./components/ToolRow";
+import { extractImages, stripImageReferences } from "./lib/images";
 
 type MessageItem = {
   kind: "message";
@@ -294,6 +296,18 @@ function extractText(content: unknown): string {
           const value = part as Record<string, unknown>;
           if (typeof value.text === "string") return value.text;
           if (typeof value.content === "string") return value.content;
+          if (value.type === "image_url" || value.type === "input_image") {
+            const image = value.image_url;
+            const url =
+              typeof image === "string"
+                ? image
+                : image && typeof image === "object" && typeof (image as Record<string, unknown>).url === "string"
+                  ? ((image as Record<string, unknown>).url as string)
+                  : typeof value.url === "string"
+                    ? value.url
+                    : "";
+            if (url) return `![image](${url})`;
+          }
         }
         return "";
       })
@@ -320,7 +334,19 @@ function toolLabel(argumentsValue: unknown): string | undefined {
   }
   if (parsed && typeof parsed === "object") {
     const value = parsed as Record<string, unknown>;
-    for (const key of ["command", "query", "path", "url", "name", "title", "pattern"]) {
+    for (const key of [
+      "command",
+      "query",
+      "path",
+      "url",
+      "image_url",
+      "image",
+      "image_path",
+      "file",
+      "name",
+      "title",
+      "pattern",
+    ]) {
       const candidate = value[key];
       if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
     }
@@ -472,6 +498,17 @@ function mergeTimeline(
   });
   if (extra.length === 0) return current;
   return capTimeline([...current, ...extra]);
+}
+
+function MessageText({ text }: { text: string }) {
+  const images = useMemo(() => extractImages(text), [text]);
+  const body = useMemo(() => stripImageReferences(text), [text]);
+  return (
+    <>
+      {images.length > 0 && <ImageGallery images={images} />}
+      {body && <p>{body}</p>}
+    </>
+  );
 }
 
 export default function App() {
@@ -1172,6 +1209,7 @@ export default function App() {
       if (!connected || event.repeat) return;
       if (event.key !== "Escape") return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (document.querySelector("[data-image-lightbox]")) return;
       if (phase !== "thinking" && phase !== "speaking") return;
       const target = event.target as HTMLElement | null;
       if (
@@ -1439,7 +1477,7 @@ export default function App() {
                           {item.interrupted ? " · interrompida" : ""}
                           <CopyButton text={item.text} />
                         </span>
-                        <p>{item.text}</p>
+                        <MessageText text={item.text} />
                       </article>
                     ),
                   )

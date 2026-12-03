@@ -182,7 +182,10 @@ Each conversation has a stable id stored in `localStorage`; the room is
 agent explicitly, and the UI loads previous messages from Hermes. “Nova
 conversa” generates a new id and starts a clean room. The header theme toggle
 switches between light and dark; the choice persists in `localStorage` and the
-first run follows `prefers-color-scheme`.
+first run follows `prefers-color-scheme`. Images referenced by `MEDIA:` tags,
+markdown URLs, or `[Image attached at: …]` hints render inline; local files are
+served by `/api/media` from the Hermes profile `images`, `screenshots`, and
+`cache` roots, and clicking a thumbnail opens a full-size lightbox.
 
 ```bash
 docker compose up -d                 # LiveKit server

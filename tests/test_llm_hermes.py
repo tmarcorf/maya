@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterable
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -363,6 +364,172 @@ async def test_cancel_active_run_posts_stop_and_skips_background(monkeypatch) ->
     assert hermes.active_run_id is None
     assert cancelled == [{"stopped": True}]
     assert not any(event.get("items") for event in background)
+
+
+async def test_final_transcript_capture_emits_image_rows(monkeypatch) -> None:
+    from maya_agent import llm_hermes
+
+    monkeypatch.setattr(llm_hermes, "FINAL_TRANSCRIPT_DELAY_SECONDS", 0)
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    messages = [
+        {
+            "id": 1,
+            "role": "assistant",
+            "timestamp": 995.0,
+            "finish_reason": "stop",
+            "content": "MEDIA:/old/gato.jpg",
+        },
+        {
+            "id": 2,
+            "role": "assistant",
+            "timestamp": 1002.0,
+            "finish_reason": "stop",
+            "content": "Prontas.\nMEDIA:/tmp/gatos/gato1.jpg",
+        },
+        {
+            "id": 3,
+            "role": "assistant",
+            "timestamp": 1003.0,
+            "finish_reason": "stop",
+            "content": "Sem imagem.",
+        },
+    ]
+
+    async def fake_fetch() -> list[dict]:
+        return messages
+
+    monkeypatch.setattr(hermes, "_fetch_recent_messages", fake_fetch)
+    events: list[dict] = []
+    hermes.on("final_transcript", events.append)
+
+    await hermes._capture_final_transcript_text(1000.0)
+
+    assert events == [
+        {
+            "text": "Prontas.\nMEDIA:/tmp/gatos/gato1.jpg",
+            "since": 1000.0,
+        }
+    ]
+
+
+def test_background_process_is_tracked_and_removed() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    events: list[dict] = []
+    hermes.on("background", events.append)
+
+    hermes.observe_tool_output(
+        "terminal",
+        json.dumps(
+            {
+                "output": "Background process started",
+                "session_id": "proc_abc123",
+                "pid": 123,
+            }
+        ),
+        label="python3 foo.py",
+    )
+
+    snapshot = hermes.background_snapshot()
+    assert snapshot["active"] == 1
+    assert snapshot["items"][0]["run_id"] == "proc_abc123"
+    assert snapshot["items"][0]["text"] == "python3 foo.py"
+
+    hermes.observe_tool_output(
+        "process_manage",
+        json.dumps({"status": "exited", "command": "python3 foo.py"}),
+        label="Process Manage wait proc_abc...",
+        session_id="proc_abc123",
+    )
+
+    assert hermes.background_snapshot() == {"active": 0, "items": []}
+
+
+def test_process_history_tracks_and_retires_background_processes() -> None:
+    hermes = HermesLLM(_settings(), session_id="room-1", voice_instruction="voz")
+    start = [
+        {
+            "role": "assistant",
+            "timestamp": 1.0,
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "function": {
+                        "name": "tool_call",
+                        "arguments": json.dumps(
+                            {
+                                "calls": [
+                                    {
+                                        "name": "terminal",
+                                        "arguments": {
+                                            "background": True,
+                                            "command": "python3 foo.py",
+                                        },
+                                    }
+                                ]
+                            }
+                        ),
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_name": "terminal",
+            "tool_call_id": "call-1",
+            "timestamp": 2.0,
+            "content": json.dumps(
+                {
+                    "output": "Background process started",
+                    "session_id": "proc_abc123",
+                    "pid": 123,
+                }
+            ),
+        },
+    ]
+
+    hermes._apply_process_history(start)
+    snapshot = hermes.background_snapshot()
+    assert snapshot["active"] == 1
+    assert snapshot["items"][0]["text"] == "python3 foo.py"
+
+    finished = [
+        *start,
+        {
+            "role": "assistant",
+            "timestamp": 3.0,
+            "tool_calls": [
+                {
+                    "id": "call-2",
+                    "function": {
+                        "name": "tool_call",
+                        "arguments": json.dumps(
+                            {
+                                "calls": [
+                                    {
+                                        "name": "process_manage",
+                                        "arguments": {
+                                            "action": "wait",
+                                            "session_id": "proc_abc123",
+                                        },
+                                    }
+                                ]
+                            }
+                        ),
+                    },
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_name": "process_manage",
+            "tool_call_id": "call-2",
+            "timestamp": 4.0,
+            "content": json.dumps({"status": "exited", "command": "python3 foo.py"}),
+        },
+    ]
+
+    hermes._apply_process_history(finished)
+    assert hermes.background_snapshot() == {"active": 0, "items": []}
 
 
 def test_build_hermes_messages_uses_greeting_instructions() -> None:

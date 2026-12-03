@@ -16,7 +16,7 @@ Exec=$ROOT/run.sh desktop
 Path=$ROOT
 Icon=$ROOT/packaging/maya.svg
 Terminal=false
-Categories=AudioVideo;Utility;
+Categories=AudioVideo;
 StartupNotify=true
 EOF
 

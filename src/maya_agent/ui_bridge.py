@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from .constants import UI_DATA_TOPIC
+from .media_refs import has_image_reference
 
 logger = logging.getLogger("maya.ui_bridge")
 
@@ -18,6 +19,7 @@ MIC_ATTR = "maya.mic"
 USER_SPEAKING_ATTR = "maya.user_speaking"
 
 _AGENT_STATES = {"listening", "thinking", "speaking"}
+STREAM_IMAGE_WINDOW_SECONDS = 30.0
 
 
 class EventEmitter(Protocol):
@@ -69,6 +71,9 @@ class UIBridge:
         self._stream_id: str | None = None
         self._stream_text = ""
         self._streamed_assistant = False
+        self._last_stream_id: str | None = None
+        self._last_stream_at = 0.0
+        self._stream_after_last_tool = True
         self._pending_clarify: dict[str, dict[str, Any]] = {}
 
     def attach(self) -> None:
@@ -91,6 +96,10 @@ class UIBridge:
         self._llm.on("content_started", self._on_content_started)
         self._llm.on("content", self._on_content_delta)
         self._llm.on("content_done", self._on_content_done)
+        self._llm.on("final_transcript", self._on_final_transcript)
+        enable_capture = getattr(self._llm, "enable_final_transcript_capture", None)
+        if callable(enable_capture):
+            enable_capture()
         self._publish_state()
 
     def _on_agent_state(self, event: Any) -> None:
@@ -112,7 +121,28 @@ class UIBridge:
         text = (getattr(item, "raw_text_content", None) or "").strip()
         if role not in {"user", "assistant"} or not text:
             return
+        if role == "user":
+            self._streamed_assistant = False
+            self._last_stream_id = None
+            self._stream_after_last_tool = True
         if role == "assistant" and self._streamed_assistant:
+            if (
+                self._last_stream_id is not None
+                and self._stream_after_last_tool
+                and time.monotonic() - self._last_stream_at
+                <= STREAM_IMAGE_WINDOW_SECONDS
+                and has_image_reference(text)
+            ):
+                stream_id = self._last_stream_id
+                self._last_stream_id = None
+                self._emit(
+                    {
+                        "type": "transcript_end",
+                        "id": stream_id,
+                        "text": text,
+                        "interrupted": bool(getattr(item, "interrupted", False)),
+                    }
+                )
             return
         self._emit(
             {
@@ -126,11 +156,33 @@ class UIBridge:
             }
         )
 
+    def _on_final_transcript(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        text = payload.get("text")
+        if not isinstance(text, str) or not has_image_reference(text):
+            return
+        stream_id = self._last_stream_id
+        if stream_id is None:
+            return
+        if time.monotonic() - self._last_stream_at > STREAM_IMAGE_WINDOW_SECONDS:
+            return
+        self._last_stream_id = None
+        self._emit(
+            {
+                "type": "transcript_end",
+                "id": stream_id,
+                "text": text,
+                "interrupted": False,
+            }
+        )
+
     def _on_progress_done(self, payload: Any) -> None:
         self._emit({"type": "tools_done"})
 
     def _on_tool_started(self, payload: dict[str, Any]) -> None:
         self._finalize_stream(interrupted=False)
+        self._stream_after_last_tool = False
         self._emit(
             {
                 "type": "tool",
@@ -261,6 +313,7 @@ class UIBridge:
         self._stream_id = f"stream-{uuid4().hex}"
         self._stream_text = ""
         self._streamed_assistant = True
+        self._stream_after_last_tool = True
         self._emit(
             {
                 "type": "transcript_start",
@@ -297,6 +350,8 @@ class UIBridge:
     def _finalize_stream(self, *, interrupted: bool) -> None:
         if self._stream_id is None:
             return
+        self._last_stream_id = self._stream_id
+        self._last_stream_at = time.monotonic()
         self._emit(
             {
                 "type": "transcript_end",
