@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 
+export type Theme = "light" | "dark";
+
 export type OrbState =
   | "idle"
   | "waiting"
@@ -59,6 +61,49 @@ const PALETTE: Record<OrbState, Palette> = {
   },
 };
 
+const LIGHT_PALETTE: Record<OrbState, Palette> = {
+  idle: {
+    primary: "rgba(2, 132, 199, 0.55)",
+    secondary: "rgba(100, 116, 139, 0.40)",
+    core: "rgba(2, 132, 199, 0.10)",
+  },
+  waiting: {
+    primary: "rgba(37, 99, 235, 0.62)",
+    secondary: "rgba(100, 116, 139, 0.38)",
+    core: "rgba(37, 99, 235, 0.10)",
+  },
+  listening: {
+    primary: "rgba(13, 148, 136, 0.70)",
+    secondary: "rgba(2, 132, 199, 0.50)",
+    core: "rgba(13, 148, 136, 0.12)",
+  },
+  thinking: {
+    primary: "rgba(217, 119, 6, 0.68)",
+    secondary: "rgba(219, 39, 119, 0.42)",
+    core: "rgba(217, 119, 6, 0.10)",
+  },
+  speaking: {
+    primary: "rgba(124, 58, 237, 0.70)",
+    secondary: "rgba(37, 99, 235, 0.50)",
+    core: "rgba(124, 58, 237, 0.12)",
+  },
+  muted: {
+    primary: "rgba(100, 116, 139, 0.40)",
+    secondary: "rgba(148, 163, 184, 0.30)",
+    core: "rgba(100, 116, 139, 0.08)",
+  },
+  error: {
+    primary: "rgba(220, 38, 38, 0.70)",
+    secondary: "rgba(234, 88, 12, 0.45)",
+    core: "rgba(220, 38, 38, 0.10)",
+  },
+  connecting: {
+    primary: "rgba(100, 116, 139, 0.40)",
+    secondary: "rgba(2, 132, 199, 0.35)",
+    core: "rgba(2, 132, 199, 0.08)",
+  },
+};
+
 function drawRing(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -94,6 +139,7 @@ function render(
   canvas: HTMLCanvasElement,
   state: OrbState,
   time: number,
+  theme: Theme,
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -102,11 +148,11 @@ function render(
   const cx = width / 2;
   const cy = height / 2;
   const base = Math.min(width, height) * 0.29;
-  const palette = PALETTE[state];
+  const palette = theme === "light" ? LIGHT_PALETTE[state] : PALETTE[state];
 
   ctx.clearRect(0, 0, width, height);
   ctx.save();
-  ctx.globalCompositeOperation = "lighter";
+  ctx.globalCompositeOperation = theme === "light" ? "source-over" : "lighter";
 
   const glow = ctx.createRadialGradient(cx, cy, base * 0.08, cx, cy, base * 1.7);
   glow.addColorStop(0, palette.core);
@@ -143,7 +189,7 @@ function render(
   ctx.restore();
 }
 
-export function Orb({ state }: { state: OrbState }) {
+export function Orb({ state, theme }: { state: OrbState; theme: Theme }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -169,7 +215,7 @@ export function Orb({ state }: { state: OrbState }) {
 
     const tick = (now: number) => {
       const time = reduceMotion ? 0 : (now - start) / 1000;
-      render(canvas, state, time);
+      render(canvas, state, time, theme);
       if (!reduceMotion) {
         frame = requestAnimationFrame(tick);
       }
@@ -181,7 +227,7 @@ export function Orb({ state }: { state: OrbState }) {
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [state]);
+  }, [state, theme]);
 
   return <canvas ref={canvasRef} className="orb-canvas" aria-hidden="true" />;
 }

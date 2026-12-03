@@ -11,17 +11,46 @@
   --text-muted: #8b95a3;
   --text-dim: #67707d;
   --accent: #5eead4;
+  --accent-contrast: #041016;
   --success: #4ade80;
   --warning: #fbbf24;
   --danger: #f87171;
   --info: #60a5fa;
   --purple: #c4b5fd;
   --pink: #f9a8d4;
+  --glow: rgba(94, 234, 212, 0.035);
+  --kbd-bg: rgba(0, 0, 0, 0.24);
+  --shadow-color: rgba(0, 0, 0, 0.35);
   --radius: 14px;
   --font-sans: "Inter Variable", "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue",
     Arial, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Code",
     "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f2f6f5;
+  --surface: #ffffff;
+  --surface-raised: #f6f9f8;
+  --surface-hover: #eaf1ef;
+  --border: #d3dedb;
+  --border-soft: #e3eae8;
+  --text: #0f211d;
+  --text-secondary: #3a4f49;
+  --text-muted: #5c6f69;
+  --text-dim: #7e8f8a;
+  --accent: #0f766e;
+  --accent-contrast: #ffffff;
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #dc2626;
+  --info: #1d4ed8;
+  --purple: #7c3aed;
+  --pink: #db2777;
+  --glow: rgba(13, 148, 136, 0.06);
+  --kbd-bg: rgba(15, 33, 29, 0.06);
+  --shadow-color: rgba(15, 33, 29, 0.14);
 }
 
 * {
@@ -38,7 +67,7 @@ body {
   margin: 0;
   overflow: hidden;
   background:
-    radial-gradient(circle at 18% 0%, rgba(94, 234, 212, 0.035), transparent 30rem),
+    radial-gradient(circle at 18% 0%, var(--glow), transparent 30rem),
     var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
@@ -65,7 +94,7 @@ kbd {
   font-size: 10px;
   padding: 2px 5px;
   border-radius: 5px;
-  background: rgba(0, 0, 0, 0.24);
+  background: var(--kbd-bg);
   border: 1px solid var(--border);
   color: var(--text-muted);
 }
@@ -148,6 +177,41 @@ a {
 .status-pill.online .status-dot {
   background: var(--success);
   box-shadow: 0 0 8px rgba(74, 222, 128, 0.6);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  transition:
+    background 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.theme-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+.theme-toggle svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
 }
 
 .health-banner {
@@ -270,12 +334,12 @@ a {
 
 .start-button {
   background: var(--accent);
-  color: #041016;
+  color: var(--accent-contrast);
   font-weight: 600;
 }
 
 .start-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 84%, white);
+  background: color-mix(in srgb, var(--accent) 86%, var(--text));
 }
 
 .mic-button {
@@ -1044,7 +1108,7 @@ a {
   color: var(--text-secondary);
   font-size: 11px;
   font-weight: 500;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 8px 24px var(--shadow-color);
 }
 
 .scroll-bottom:hover {
@@ -1383,7 +1447,7 @@ a {
   padding: 8px 14px;
   border-radius: 8px;
   background: var(--accent);
-  color: #041016;
+  color: var(--accent-contrast);
   font-weight: 600;
 }
 

@@ -225,7 +225,8 @@ class UIBridge:
 
     def _on_cancelled(self, payload: Any) -> None:
         self._finalize_stream(interrupted=True)
-        self._emit({"type": "run", "status": "background"})
+        stopped = isinstance(payload, dict) and bool(payload.get("stopped"))
+        self._emit({"type": "run", "status": "cancelled" if stopped else "background"})
 
     def _on_background(self, payload: Any) -> None:
         if not isinstance(payload, dict):
@@ -314,15 +315,41 @@ class UIBridge:
         except (UnicodeDecodeError, json.JSONDecodeError):
             logger.debug("ignoring malformed UI packet")
             return
-        if not isinstance(payload, dict) or payload.get("type") != "set_mic":
+        if not isinstance(payload, dict):
             return
-        enabled = bool(payload.get("enabled", True))
+        kind = payload.get("type")
+        if kind == "set_mic":
+            enabled = bool(payload.get("enabled", True))
+            try:
+                self._session.input.set_audio_enabled(enabled)
+            except Exception:
+                logger.debug("failed to apply UI microphone state", exc_info=True)
+                return
+            self._publish_state()
+        elif kind == "cancel":
+            self._cancel_run()
+        elif kind == "interrupt":
+            self._interrupt_session()
+
+    def _cancel_run(self) -> None:
+        cancel = getattr(self._llm, "cancel_active_run", None)
+        if callable(cancel):
+            try:
+                self._schedule(cancel())
+            except Exception:
+                logger.debug("failed to stop the Hermes run", exc_info=True)
+        self._interrupt_session()
+
+    def _interrupt_session(self) -> None:
+        interrupt = getattr(self._session, "interrupt", None)
+        if not callable(interrupt):
+            return
         try:
-            self._session.input.set_audio_enabled(enabled)
+            result = interrupt()
         except Exception:
-            logger.debug("failed to apply UI microphone state", exc_info=True)
+            logger.debug("failed to interrupt the agent", exc_info=True)
             return
-        self._publish_state()
+        self._schedule(result)
 
     def _mic_enabled(self) -> bool:
         try:

@@ -282,6 +282,89 @@ async def test_stream_continues_after_interruption() -> None:
     await hermes.aclose()
 
 
+async def test_cancel_active_run_posts_stop_and_skips_background(monkeypatch) -> None:
+    from maya_agent import llm_hermes
+
+    posted: list[tuple[str, dict[str, str]]] = []
+
+    class FakeResponse:
+        status = 200
+
+        async def __aenter__(self) -> FakeResponse:
+            return self
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+    class FakeSession:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+        def post(self, url: str, **kwargs: object) -> FakeResponse:
+            posted.append((url, kwargs.get("headers", {})))
+            return FakeResponse()
+
+    monkeypatch.setattr(llm_hermes.aiohttp, "ClientSession", FakeSession)
+
+    @asynccontextmanager
+    async def slow_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
+        async def line_iter() -> AsyncIterable[bytes]:
+            yield b'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"a"}}]}\n'
+            yield b"\n"
+            await asyncio.sleep(60)
+
+        yield line_iter()
+
+    hermes = HermesLLM(
+        _settings(),
+        session_id="room-1",
+        voice_instruction="voz",
+        stream=slow_stream,
+    )
+    background: list[dict] = []
+    cancelled: list[dict] = []
+    hermes.on("background", background.append)
+    hermes.on("cancelled", cancelled.append)
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="oi")
+    stream = hermes.chat(
+        chat_ctx=ctx,
+        tools=[],
+        conn_options=APIConnectOptions(max_retry=0),
+    )
+
+    await anext(stream)
+    assert hermes.active_run_id == "chatcmpl-1"
+
+    stop = hermes.cancel_active_run()
+    assert stop is not None
+    assert await stop is True
+    assert posted == [
+        (
+            "http://127.0.0.1:8642/p/maya-voice/v1/runs/chatcmpl-1/stop",
+            {
+                "Authorization": "Bearer hermes-key",
+                "X-Hermes-Session-Id": "room-1",
+                "X-Hermes-Session-Key": "maya-user",
+            },
+        )
+    ]
+
+    await stream.aclose()
+    await asyncio.sleep(0)
+    await hermes.aclose()
+
+    assert hermes.active_run_id is None
+    assert cancelled == [{"stopped": True}]
+    assert not any(event.get("items") for event in background)
+
+
 def test_build_hermes_messages_uses_greeting_instructions() -> None:
     ctx = llm.ChatContext([Instructions("Cumprimente o usuário.")])
 

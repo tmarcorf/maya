@@ -172,13 +172,17 @@ turn breakdown: {"room": "...", "session_id": "...", "first_audio_ms": 842, "fir
 The local React app has an orb that mirrors Maya's state (waiting, listening,
 thinking, speaking, muted), a persistent transcript, inline tool cards with
 command/status/duration, inline approvals, reconnection status, and a microphone
-toggle (`M` shortcut). It uses LiveKit for audio and a data channel for state;
-the Hermes API server remains the source of truth for tools, memory, and cron.
+toggle (`M` shortcut). `Esc` cancels the current Hermes run
+(`POST /v1/runs/{id}/stop`) and interrupts the local stream. It uses LiveKit for
+audio and a data channel for state; the Hermes API server remains the source of
+truth for tools, memory, and cron.
 
 Each conversation has a stable id stored in `localStorage`; the room is
 `MAYA_ROOM-<conversation_id>`. The token server creates the room, dispatches the
 agent explicitly, and the UI loads previous messages from Hermes. “Nova
-conversa” generates a new id and starts a clean room.
+conversa” generates a new id and starts a clean room. The header theme toggle
+switches between light and dark; the choice persists in `localStorage` and the
+first run follows `prefers-color-scheme`.
 
 ```bash
 docker compose up -d                 # LiveKit server
@@ -255,7 +259,10 @@ LiveKit and Hermes into one installer is a separate packaging step.
   genuinely silent stream is aborted, after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`.
   If the stream is lost anyway (idle timeout, network drop, user interrupt),
   Hermes keeps running the turn; Maya watches the transcript for the final
-  assistant row (`finish_reason=stop`) and speaks that result when it lands.
+  assistant row (`finish_reason=stop`) and speaks that result when it lands. An
+  explicit `Esc` is different: Maya posts `POST /v1/runs/{id}/stop` to cancel
+  the run in Hermes, then interrupts the local stream without tracking it as a
+  background turn.
 - If Hermes is down, Maya speaks a short error and retries once.
 
 ## Local STT

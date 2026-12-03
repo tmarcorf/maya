@@ -58,10 +58,19 @@ class FakeSession(FakeRoom):
     def __init__(self) -> None:
         super().__init__()
         self.input = FakeInput()
+        self.interrupted = False
+
+    def interrupt(self) -> None:
+        self.interrupted = True
 
 
 class FakeLLM(FakeRoom):
-    pass
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled = False
+
+    def cancel_active_run(self) -> None:
+        self.cancelled = True
 
 
 def test_bridge_publishes_state_and_mute_transitions() -> None:
@@ -181,6 +190,36 @@ def test_bridge_ignores_invalid_packets_and_audio_failures() -> None:
     )
 
     assert session.input.audio_enabled is True
+
+
+def test_bridge_cancel_stops_run_and_interrupts_session() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    room.emit(
+        "data_received",
+        SimpleNamespace(topic=UI_DATA_TOPIC, data=b'{"type":"cancel"}'),
+    )
+
+    assert llm.cancelled is True
+    assert session.interrupted is True
+
+
+def test_bridge_interrupt_only_interrupts_session() -> None:
+    room = FakeRoom()
+    session = FakeSession()
+    llm = FakeLLM()
+    UIBridge(room, session, llm).attach()
+
+    room.emit(
+        "data_received",
+        SimpleNamespace(topic=UI_DATA_TOPIC, data=b'{"type":"interrupt"}'),
+    )
+
+    assert llm.cancelled is False
+    assert session.interrupted is True
 
 
 class AsyncParticipant(FakeParticipant):

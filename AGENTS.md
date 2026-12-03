@@ -118,12 +118,15 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   surface; `approvals.py` is the headless fallback. Never disable approvals for
   unattended voice runs.
 - Interrupted turns keep running in Hermes in the background, capped by
-  `HERMES_MAX_BACKGROUND_TURNS`; the oldest is cancelled beyond the cap. A silent
-  SSE stream is aborted after `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`. The streaming
-  HTTP request has no total deadline (only per-read idle + connect timeouts), so
-  a healthy long turn with SSE keepalives is not cut at `HERMES_TIMEOUT_SECONDS`.
-  When the stream is lost anyway, the watcher polls the transcript for the turn's
-  final assistant row and speaks it.
+  `HERMES_MAX_BACKGROUND_TURNS`; the oldest is cancelled beyond the cap. An
+  explicit cancel (Esc in the local UI) marks the turn as stopped, posts
+  `POST /v1/runs/{id}/stop`, and interrupts the local stream, so the turn does
+  not become a background task. A silent SSE stream is aborted after
+  `HERMES_STREAM_IDLE_TIMEOUT_SECONDS`. The streaming HTTP request has no total
+  deadline (only per-read idle + connect timeouts), so a healthy long turn with
+  SSE keepalives is not cut at `HERMES_TIMEOUT_SECONDS`. When the stream is lost
+  anyway, the watcher polls the transcript for the turn's final assistant row and
+  speaks it.
 - The local web UI is a client only: audio and ephemeral state travel through
   LiveKit, while Hermes remains the source of truth for transcript, tools and
   memory. Never expose Hermes/ElevenLabs keys to the browser; mint short-lived

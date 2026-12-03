@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Room, RoomEvent, Track } from "livekit-client";
 
-import { Orb, type OrbState } from "./Orb";
+import { Orb, type OrbState, type Theme } from "./Orb";
 import { ClarifyCard } from "./components/ClarifyCard";
 import { CopyButton } from "./components/CopyButton";
 import { ToolGroup } from "./components/ToolRow";
@@ -153,6 +153,7 @@ type TokenResponse = {
 };
 
 const CONVERSATION_KEY = "maya.conversation";
+const THEME_KEY = "maya.theme";
 const MAX_TIMELINE_ITEMS = 200;
 const APPROVAL_LABELS: Record<string, string> = {
   once: "Aprovar uma vez",
@@ -218,8 +219,14 @@ const PHASE_COPY: Record<OrbState, { label: string; hint: string }> = {
   },
   connecting: { label: "Conectando", hint: "Preparando o canal de voz..." },
   listening: { label: "Ouvindo", hint: "Pode falar. A Maya está te escutando." },
-  thinking: { label: "Pensando", hint: "Processando seu pedido..." },
-  speaking: { label: "Falando", hint: "A Maya está respondendo." },
+  thinking: {
+    label: "Pensando",
+    hint: "Processando seu pedido... Pressione Esc para cancelar.",
+  },
+  speaking: {
+    label: "Falando",
+    hint: "A Maya está respondendo. Pressione Esc para interromper.",
+  },
   muted: { label: "Microfone pausado", hint: "Ative o microfone para voltar a falar." },
   error: { label: "Algo deu errado", hint: "Tente novamente em instantes." },
 };
@@ -261,6 +268,12 @@ function pickThinkingWord(previous?: string): string {
 
 function createConversationId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+}
+
+function getInitialTheme(): Theme {
+  const saved = window.localStorage.getItem(THEME_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
 function getOrCreateConversationId(): string {
@@ -463,6 +476,7 @@ function mergeTimeline(
 
 export default function App() {
   const [conversationId, setConversationId] = useState(getOrCreateConversationId);
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [phase, setPhase] = useState<OrbState>("idle");
   const [thinkingWord, setThinkingWord] = useState(() => pickThinkingWord());
   const [connected, setConnected] = useState(false);
@@ -901,6 +915,31 @@ export default function App() {
     }
   }, [micOn]);
 
+  const cancelRun = useCallback(async () => {
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      await room.localParticipant.publishData(
+        new TextEncoder().encode(JSON.stringify({ v: 1, type: "cancel" })),
+        { reliable: true, topic: "maya.events" },
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((current) => (current === "dark" ? "light" : "dark"));
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem(THEME_KEY, theme);
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute("content", theme === "light" ? "#f2f6f5" : "#0d0d0e");
+  }, [theme]);
+
   const resolveApproval = useCallback(async (item: ApprovalItem, choice: string) => {
     setTimeline((current) =>
       current.map((entry) =>
@@ -1129,6 +1168,28 @@ export default function App() {
   }, [connected, toggleMic]);
 
   useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!connected || event.repeat) return;
+      if (event.key !== "Escape") return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (phase !== "thinking" && phase !== "speaking") return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      void cancelRun();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [cancelRun, connected, phase]);
+
+  useEffect(() => {
     let cancelled = false;
     setHistoryLoading(true);
     fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages?limit=500`)
@@ -1232,9 +1293,30 @@ export default function App() {
           <img className="brand-mark" src="/maya.svg" alt="" aria-hidden="true" />
           Maya
         </div>
-        <div className={`status-pill ${connected || connecting ? "online" : ""}`}>
-          <span className="status-dot" />
-          {statusLabel}
+        <div className="topbar-actions">
+          <div className={`status-pill ${connected || connecting ? "online" : ""}`}>
+            <span className="status-dot" />
+            {statusLabel}
+          </div>
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={toggleTheme}
+            aria-label={theme === "dark" ? "Ativar tema claro" : "Ativar tema escuro"}
+            title={theme === "dark" ? "Ativar tema claro" : "Ativar tema escuro"}
+          >
+            {theme === "dark" ? (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+              </svg>
+            )}
+            <span>{theme === "dark" ? "Claro" : "Escuro"}</span>
+          </button>
         </div>
       </header>
 
@@ -1251,7 +1333,7 @@ export default function App() {
       <main className="stage">
         <section className="hero">
           <div className="orb-shell">
-            <Orb state={phase} />
+            <Orb state={phase} theme={theme} />
           </div>
           <div className="hero-copy">
             <h1>{copy.label}</h1>
@@ -1264,6 +1346,11 @@ export default function App() {
                 <button className={`mic-button ${micOn ? "" : "off"}`} onClick={toggleMic}>
                   {micOn ? "Pausar microfone" : "Ativar microfone"} <kbd>M</kbd>
                 </button>
+                {(phase === "thinking" || phase === "speaking") && (
+                  <button className="ghost-button" onClick={() => void cancelRun()}>
+                    Cancelar <kbd>Esc</kbd>
+                  </button>
+                )}
                 <button className="ghost-button" onClick={startNewConversation}>
                   Nova conversa
                 </button>

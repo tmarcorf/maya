@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -136,6 +136,7 @@ class HermesLLM(llm.LLM):
         self._voice_instruction = voice_instruction
         self._stream = stream or aiohttp_stream
         self._background_tasks: dict[asyncio.Task[None], dict[str, Any]] = {}
+        self._active_stream: Any = None
         self._max_background_turns = settings.max_background_turns
         self._clarify_task: asyncio.Task[None] | None = None
         self._tool_output_tasks: set[asyncio.Task[None]] = set()
@@ -236,6 +237,48 @@ class HermesLLM(llm.LLM):
         watcher = self._background_watcher
         if watcher is not None:
             watcher.cancel_interrupted_turns()
+
+    @property
+    def active_run_id(self) -> str | None:
+        stream = self._active_stream
+        return stream.run_id if stream is not None else None
+
+    def cancel_active_run(self) -> Awaitable[bool] | None:
+        """Mark the current turn as cancelled and return the stop request, if any."""
+        stream = self._active_stream
+        if stream is None:
+            return None
+        run_id = stream.request_stop()
+        if not run_id:
+            return None
+        return self._stop_run(run_id)
+
+    async def _stop_run(self, run_id: str) -> bool:
+        url = f"{self._settings.base_url.rstrip('/')}/runs/{run_id}/stop"
+        timeout = aiohttp.ClientTimeout(total=5.0)
+        try:
+            async with (
+                aiohttp.ClientSession(timeout=timeout) as session,
+                session.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {self._settings.api_key}",
+                        "X-Hermes-Session-Id": self._session_id,
+                        "X-Hermes-Session-Key": self._session_key,
+                    },
+                ) as response,
+            ):
+                if response.status >= 400:
+                    logger.warning(
+                        "Hermes stop failed for run %s: HTTP %s",
+                        run_id,
+                        response.status,
+                    )
+                    return False
+                return True
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            logger.warning("Hermes stop failed for run %s: %s", run_id, exc)
+            return False
 
     @property
     def model(self) -> str:
@@ -436,12 +479,14 @@ class HermesLLM(llm.LLM):
                 timeout=conn_options.timeout,
                 liveness_timeout=conn_options.liveness_timeout,
             )
-        return HermesLLMStream(
+        stream = HermesLLMStream(
             self,
             chat_ctx=chat_ctx,
             tools=tools or [],
             conn_options=conn_options,
         )
+        self._active_stream = stream
+        return stream
 
 
 class HermesLLMStream(llm.LLMStream):
@@ -460,6 +505,7 @@ class HermesLLMStream(llm.LLMStream):
         self._last_progress_at = 0.0
         self._content_started = False
         self._cancelled = False
+        self._stop_requested = False
         self._running_tools: set[str] = set()
         self._tool_started: dict[str, float] = {}
         self._tool_labels: dict[str, str] = {}
@@ -469,6 +515,14 @@ class HermesLLMStream(llm.LLMStream):
         self._finish_reason: str | None = None
         self._saw_server_event = False
         self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
+
+    @property
+    def run_id(self) -> str | None:
+        return self._chunk_id if self._chunk_id not in {"", "hermes"} else None
+
+    def request_stop(self) -> str | None:
+        self._stop_requested = True
+        return self.run_id
 
     async def _run(self) -> None:
         self._hermes.cancel_interrupted_turn_watch()
@@ -483,22 +537,28 @@ class HermesLLMStream(llm.LLMStream):
         except asyncio.CancelledError:
             self._cancelled = True
             self._hermes._cancel_clarify_poll()
-            self._hermes.mark_background(
-                task,
-                {
-                    "run_id": self._chunk_id,
-                    "started_at": self._turn_started_at,
-                    "text": self._last_user_text(),
-                },
-            )
-            self._recover_lost_turn()
-            self._hermes.emit("cancelled", {})
-            logger.info("Maya turn interrupted; Hermes continues in the background")
+            if self._stop_requested:
+                logger.info("Maya turn stopped at the user's request")
+            else:
+                self._hermes.mark_background(
+                    task,
+                    {
+                        "run_id": self._chunk_id,
+                        "started_at": self._turn_started_at,
+                        "text": self._last_user_text(),
+                    },
+                )
+                self._recover_lost_turn()
+                logger.info("Maya turn interrupted; Hermes continues in the background")
+            self._hermes.emit("cancelled", {"stopped": self._stop_requested})
             raise
         except APIConnectionError:
             if self._finish_reason is None:
                 self._recover_lost_turn()
             raise
+        finally:
+            if self._hermes._active_stream is self:
+                self._hermes._active_stream = None
 
     def _recover_lost_turn(self) -> None:
         if not self._saw_server_event or self._finish_reason is not None:
