@@ -110,17 +110,12 @@ function drawRing(
   cy: number,
   radius: number,
   state: OrbState,
-  time: number,
   index: number,
   palette: Palette,
 ) {
   ctx.beginPath();
   if (state === "muted") {
     ctx.arc(cx, cy, radius, Math.PI * 0.18, Math.PI * 1.82);
-  } else if (state === "thinking") {
-    ctx.setLineDash([radius * 0.18, radius * 0.12]);
-    ctx.lineDashOffset = -time * 60 * (index % 2 === 0 ? 1 : -1);
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   } else {
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   }
@@ -161,19 +156,39 @@ function render(
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, width, height);
 
-  const speed =
-    state === "speaking" ? 2.6 : state === "thinking" ? 1.4 : state === "error" ? 4 : 0.7;
-  const amplitude =
-    state === "speaking" ? 9 : state === "listening" ? 5 : state === "error" ? 5 : 1.6;
+  if (state === "thinking") {
+    const rings = 3;
+    for (let index = 0; index < rings; index += 1) {
+      const phase = (time * 0.55 + index / rings) % 1;
+      const radius = base * 0.05 + phase * base * 1.5;
+      const fade = Math.min(1, phase * 6) * Math.pow(1 - phase, 0.9);
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.lineWidth = 2.2 + phase * 0.8;
+      ctx.strokeStyle = index % 2 === 0 ? palette.primary : palette.secondary;
+      ctx.globalAlpha = fade * 0.85;
+      ctx.shadowBlur = 18;
+      ctx.shadowColor = palette.primary;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
+    }
+  } else {
+    const speed = state === "speaking" ? 2.6 : state === "error" ? 4 : 0.7;
+    const amplitude =
+      state === "speaking" ? 9 : state === "listening" ? 5 : state === "error" ? 5 : 1.6;
 
-  for (let index = 0; index < 3; index += 1) {
-    const phase = time * speed + index * 0.85;
-    const radius = base * (1 + index * 0.13) + Math.sin(phase) * amplitude;
-    drawRing(ctx, cx, cy, radius, state, time, index, palette);
+    for (let index = 0; index < 3; index += 1) {
+      const phase = time * speed + index * 0.85;
+      const radius = base * (1 + index * 0.13) + Math.sin(phase) * amplitude;
+      drawRing(ctx, cx, cy, radius, state, index, palette);
+    }
   }
 
+  const coreRadius =
+    state === "thinking" ? base * (0.56 + Math.sin(time * 2.4) * 0.025) : base * 0.56;
   ctx.beginPath();
-  ctx.arc(cx, cy, base * 0.56, 0, Math.PI * 2);
+  ctx.arc(cx, cy, coreRadius, 0, Math.PI * 2);
   ctx.fillStyle = palette.core;
   ctx.fill();
 

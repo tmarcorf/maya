@@ -24,4 +24,15 @@ if [ "${1:-}" = "ui" ]; then
   exit $?
 fi
 
+if [ "${1:-}" = "tui" ]; then
+  shift
+  LOG_DIR="$HOME/.cache/maya"
+  mkdir -p "$LOG_DIR"
+  uv run python -m maya_agent dev >>"$LOG_DIR/tui-agent.log" 2>&1 &
+  AGENT_PID=$!
+  trap 'kill "$AGENT_PID" 2>/dev/null || true' EXIT INT TERM
+  uv run python -m maya_agent.tui "$@"
+  exit $?
+fi
+
 exec uv run python -m maya_agent "$@"

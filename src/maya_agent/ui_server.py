@@ -143,7 +143,7 @@ def mint_token(settings: AppSettings, identity: str, room: str | None = None) ->
     return token.to_jwt()
 
 
-async def ensure_agent_dispatch(settings: AppSettings, room: str) -> None:
+async def ensure_agent_dispatch(settings: AppSettings, room: str, *, force: bool = False) -> None:
     base = livekit_http_url(settings.livekit.url)
     timeout = aiohttp.ClientTimeout(total=5.0)
     async with aiohttp.ClientSession(timeout=timeout) as http:
@@ -168,11 +168,22 @@ async def ensure_agent_dispatch(settings: AppSettings, room: str) -> None:
         participants = await rooms.list_participants(
             room_service.ListParticipantsRequest(room=room)
         )
-        if any(
-            participant.identity.startswith("agent-")
+        agents = [
+            participant
             for participant in participants.participants
-        ):
+            if participant.identity.startswith("agent-")
+        ]
+        if agents and not force:
             return
+        for participant in agents:
+            try:
+                await rooms.remove_participant(
+                    room_service.RoomParticipantIdentity(room=room, identity=participant.identity)
+                )
+            except Exception:
+                logger.warning(
+                    "failed to remove stale agent %s", participant.identity, exc_info=True
+                )
 
         for existing in await dispatches.list_dispatch(room):
             if existing.agent_name != AGENT_NAME:

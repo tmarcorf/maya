@@ -67,6 +67,7 @@ class CompletionResult:
     message_id: str
     display_kind: str
     text: str
+    transcript: str
     content: str
 
 
@@ -156,9 +157,7 @@ def _task_sections(content: str) -> list[tuple[str, str, str]]:
 
     result: list[tuple[str, str, str]] = []
     for section in sections:
-        result.append(
-            (section["goal"], section["status"], " ".join(section["lines"]).strip())
-        )
+        result.append((section["goal"], section["status"], "\n".join(section["lines"]).strip()))
     return result
 
 
@@ -231,9 +230,7 @@ def spoken_summary(content: str, display_kind: str, goals: tuple[str, ...] = ())
             parts.append(f"{task_goal}: falhou. {_truncate(detail, MAX_SUMMARY_CHARS)}")
             continue
         detail = (
-            _truncate(_summary_text(raw_summary), MAX_SUMMARY_CHARS)
-            if raw_summary
-            else "concluída"
+            _truncate(_summary_text(raw_summary), MAX_SUMMARY_CHARS) if raw_summary else "concluída"
         )
         parts.append(f"{task_goal}: {detail}")
 
@@ -242,6 +239,38 @@ def spoken_summary(content: str, display_kind: str, goals: tuple[str, ...] = ())
     else:
         spoken = f"Terminaram {len(parts)} tarefas em segundo plano. " + " ".join(parts)
     return _truncate(spoken, MAX_SPOKEN_CHARS)
+
+
+def display_summary(content: str, display_kind: str, goals: tuple[str, ...] = ()) -> str:
+    """Build the full result shown in the UI, preserving links and formatting."""
+    if not content or not content.strip():
+        return ""
+    if display_kind == "process_complete":
+        return content.strip()
+
+    sections = _task_sections(content)
+    usable = [section for section in sections if section[0] or section[2]]
+    if not usable:
+        return content.strip()
+
+    parts: list[str] = []
+    for index, (goal, status, raw_summary) in enumerate(usable):
+        task_goal = goal or (goals[index] if index < len(goals) else "Tarefa em segundo plano")
+        task_goal = task_goal.strip().rstrip(".:;,")
+        failed = status.lower() in {
+            "failed",
+            "error",
+            "cancelled",
+            "interrupted",
+            "timeout",
+            "stalled",
+        }
+        detail = raw_summary.strip()
+        if not detail:
+            detail = "não foi concluída" if failed else "concluída"
+        heading = f"• {task_goal}" + (" (falhou)" if failed else "")
+        parts.append(f"{heading}\n{detail}")
+    return "\n\n".join(parts)
 
 
 def _message_order(message: dict[str, Any]) -> tuple[float, float]:
@@ -293,9 +322,7 @@ class BackgroundCompletionWatcher:
         self._on_tasks_changed = on_tasks_changed
         self._fetch = fetch
         self._poll_seconds = (
-            settings.background_poll_seconds
-            if poll_seconds is None
-            else poll_seconds
+            settings.background_poll_seconds if poll_seconds is None else poll_seconds
         )
         self._max_wait = (
             max_wait_seconds
@@ -339,7 +366,7 @@ class BackgroundCompletionWatcher:
         return items
 
     def observe_tool_result(self, tool: str, output: str) -> None:
-        if self._closed or tool != "delegate_task":
+        if self._closed:
             return
         parsed = observe_background_tool_result(output)
         if parsed is None:
@@ -351,6 +378,11 @@ class BackgroundCompletionWatcher:
             delegation_id=delegation_id,
             goals=goals,
             started_at=self._clock(),
+        )
+        logger.info(
+            "tracking delegated background task %s (%d goals)",
+            delegation_id,
+            len(goals),
         )
         self._notify_tasks()
         self._ensure_loop()
@@ -436,8 +468,85 @@ class BackgroundCompletionWatcher:
                 break
         self._notify_tasks()
 
+    async def reconcile(self) -> None:
+        if self._closed:
+            return
+        try:
+            messages = await self._fetch_messages()
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            logger.debug("background reconciliation fetch failed", exc_info=True)
+            return
+        if self._closed:
+            return
+        self._discover(messages)
+        if self._has_work:
+            self._ensure_loop()
+
+    def _discover(self, messages: list[dict[str, Any]]) -> None:
+        messages = sorted(messages, key=_message_order)
+        completed: set[str] = set()
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            if str(message.get("display_kind") or "") not in COMPLETION_DISPLAY_KINDS:
+                continue
+            content = message.get("content")
+            if not isinstance(content, str):
+                continue
+            delegation_id = delegation_id_from_delivery(content)
+            if delegation_id:
+                completed.add(delegation_id)
+
+        results: dict[str, str] = {}
+        for message in messages:
+            if not isinstance(message, dict) or message.get("role") != "tool":
+                continue
+            call_id = str(message.get("tool_call_id") or "")
+            content = message.get("content")
+            if call_id and isinstance(content, str):
+                results[call_id] = content
+
+        now = self._clock()
+        changed = False
+        for message in messages:
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            calls = message.get("tool_calls")
+            if not isinstance(calls, list):
+                continue
+            for call in calls:
+                if not isinstance(call, dict):
+                    continue
+                call_id = str(call.get("id") or call.get("call_id") or "")
+                if not call_id:
+                    continue
+                parsed = observe_background_tool_result(results.get(call_id, ""))
+                if parsed is None:
+                    continue
+                delegation_id, goals = parsed
+                if delegation_id in completed or delegation_id in self._tasks:
+                    continue
+                started_at = _message_order(message)[0] or now
+                if now - started_at > self._max_wait:
+                    continue
+                self._tasks[delegation_id] = TrackedTask(
+                    delegation_id=delegation_id,
+                    goals=goals,
+                    started_at=started_at,
+                )
+                logger.info(
+                    "reconciled delegated background task %s (%d goals)",
+                    delegation_id,
+                    len(goals),
+                )
+                changed = True
+        if changed:
+            self._notify_tasks()
+            self._ensure_loop()
+
     def _accept(self, messages: list[dict[str, Any]]) -> None:
         messages = sorted(messages, key=_message_order)
+        self._discover(messages)
         results: list[CompletionResult] = []
         for message in messages:
             if not isinstance(message, dict):
@@ -463,6 +572,7 @@ class BackgroundCompletionWatcher:
                     message_id=message_id,
                     display_kind=display_kind,
                     text=spoken_summary(content, display_kind, task.goals),
+                    transcript=display_summary(content, display_kind, task.goals),
                     content=content,
                 )
             )
@@ -489,9 +599,7 @@ class BackgroundCompletionWatcher:
                 match_key = next(
                     (
                         key
-                        for key, turn in sorted(
-                            self._turns.items(), key=lambda item: item[1].since
-                        )
+                        for key, turn in sorted(self._turns.items(), key=lambda item: item[1].since)
                         if turn.since <= timestamp
                     ),
                     None,
@@ -506,6 +614,7 @@ class BackgroundCompletionWatcher:
                         message_id=message_id,
                         display_kind="turn_complete",
                         text=spoken_turn_summary(content),
+                        transcript=content.strip(),
                         content=content,
                     )
                 )
@@ -519,12 +628,17 @@ class BackgroundCompletionWatcher:
                 "id": f"background-{results[0].message_id}",
                 "count": len(results),
                 "text": " ".join(result.text for result in results),
+                "transcript": "\n\n".join(
+                    result.transcript for result in results if result.transcript
+                )
+                or " ".join(result.text for result in results),
                 "results": [
                     {
                         "delegation_id": result.delegation_id,
                         "message_id": result.message_id,
                         "display_kind": result.display_kind,
                         "text": result.text,
+                        "transcript": result.transcript,
                         "content": result.content,
                     }
                     for result in results
@@ -555,9 +669,7 @@ class BackgroundCompletionWatcher:
             self._notify_tasks()
 
         stale_turns = [
-            key
-            for key, turn in self._turns.items()
-            if now - turn.started_at > self._max_wait
+            key for key, turn in self._turns.items() if now - turn.started_at > self._max_wait
         ]
         for key in stale_turns:
             logger.warning(
