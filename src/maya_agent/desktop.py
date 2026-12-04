@@ -309,6 +309,7 @@ def error_window(message: str) -> None:
         width=720,
         height=460,
         background_color="#070a10",
+        text_select=True,
     )
     webview.start(gui="qt", icon=str(ICON_PATH) if ICON_PATH.is_file() else None)
 
@@ -347,6 +348,7 @@ def main() -> None:
             height=860,
             min_size=(640, 360),
             background_color="#070a10",
+            text_select=True,
         )
         webview.start(
             gui="qt",

@@ -40,7 +40,7 @@ maya/
 ├── docker-compose.yml
 ├── run.sh
 ├── prompts/
-│   └── maya.md              # voice-format contract (ephemeral)
+│   └── maya.md              # voice-format + problem-solving contract (ephemeral)
 ├── frontend/                # React + Vite local UI (spike)
 ├── src/
 │   └── maya_agent/
@@ -63,6 +63,7 @@ maya/
 │       │   ├── orb.py       # animated terminal orb
 │       │   └── render.py    # rich layout
 │       ├── ui_bridge.py     # LiveKit data channel + attributes
+│       ├── voice_text.py    # strips links/markdown/code before TTS
 │       └── ui_server.py     # token endpoint + static UI
 └── tests/
 ```
@@ -102,8 +103,9 @@ DEEPSEEK_API_KEY=...
 ```
 
 The `maya-voice` profile uses the `deepseek-flash` model and the local terminal
-backend. The profile's `SOUL.md` defines the persona; `prompts/maya.md` defines
-only the spoken format.
+backend. The profile's `SOUL.md` defines the persona and problem-solving
+discipline; `prompts/maya.md` defines the spoken format and the operating
+method.
 
 Restart the gateway and check:
 
@@ -179,9 +181,10 @@ The local React app has an orb that mirrors Maya's state (waiting, listening,
 thinking, speaking, muted), a persistent transcript, inline tool cards with
 command/status/duration, inline approvals, reconnection status, and a microphone
 toggle (`M` shortcut). `Esc` cancels the current Hermes run
-(`POST /v1/runs/{id}/stop`) and interrupts the local stream. It uses LiveKit for
-audio and a data channel for state; the Hermes API server remains the source of
-truth for tools, memory, and cron.
+(`POST /v1/runs/{id}/stop`) and interrupts the local stream. Transcript text is
+selectable; selecting it shows a **Copiar seleção** button, and `Ctrl+C` also
+copies the selection. It uses LiveKit for audio and a data channel for state;
+the Hermes API server remains the source of truth for tools, memory, and cron.
 
 Each conversation has a stable id stored in `localStorage`; the room is
 `MAYA_ROOM-<conversation_id>`. The token server creates the room, dispatches the

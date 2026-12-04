@@ -543,6 +543,55 @@ def test_build_hermes_messages_uses_greeting_instructions() -> None:
     ]
 
 
+async def test_stream_sanitizes_links_for_tts_but_keeps_raw_ui() -> None:
+    raw_text = "Veja [o site](https://example.com) ou https://example.com/foo."
+
+    @asynccontextmanager
+    async def fake_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:
+        chunk = {
+            "id": "chatcmpl-1",
+            "choices": [{"index": 0, "delta": {"content": raw_text}}],
+        }
+        lines = [
+            f"data: {json.dumps(chunk)}\n".encode(),
+            b"\n",
+            b"data: [DONE]\n",
+            b"\n",
+        ]
+
+        async def line_iter() -> AsyncIterable[bytes]:
+            for line in lines:
+                yield line
+
+        yield line_iter()
+
+    hermes = HermesLLM(
+        _settings(),
+        session_id="room-1",
+        voice_instruction="voz",
+        stream=fake_stream,
+    )
+    raw_events: list[dict] = []
+    hermes.on("content", raw_events.append)
+    ctx = llm.ChatContext()
+    ctx.add_message(role="user", content="oi")
+    stream = hermes.chat(
+        chat_ctx=ctx,
+        tools=[],
+        conn_options=APIConnectOptions(max_retry=0),
+    )
+    chunks = [chunk async for chunk in stream]
+    spoken = "".join(
+        chunk.delta.content
+        for chunk in chunks
+        if chunk.delta is not None and chunk.delta.content
+    )
+
+    assert "".join(event["text"] for event in raw_events) == raw_text
+    assert spoken.strip() == "Veja o site ou"
+    assert "http" not in spoken
+
+
 async def test_progress_after_content_is_ignored() -> None:
     @asynccontextmanager
     async def fake_stream(request: HermesRequest, timeout: float) -> AsyncIterable[bytes]:

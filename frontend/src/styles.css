@@ -463,6 +463,31 @@ a {
   border-radius: 999px;
 }
 
+.transcript {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.transcript button,
+.message-label,
+.copy-button,
+.selection-copy,
+.tool-row-header,
+.tool-row-icon,
+.tool-row-status,
+.tool-row-chevron,
+.image-thumb,
+.tasks-head {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.message-markdown,
+.tool-row-output,
+.tool-row-command {
+  cursor: text;
+}
+
 .empty {
   margin: 0;
   color: var(--text-dim);
@@ -1323,6 +1348,26 @@ a {
 
 .scroll-bottom:hover {
   background: var(--surface-hover);
+}
+
+.selection-copy {
+  position: fixed;
+  z-index: 45;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px var(--shadow-color);
+  cursor: pointer;
+}
+
+.selection-copy:hover {
+  background: color-mix(in srgb, var(--accent) 86%, var(--text));
 }
 
 .tasks-panel {

@@ -62,6 +62,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   beam search, VAD filter, hotwords). The model is prewarmed during process
   setup so the first turn does not pay the load cost.
 - `src/maya_agent/tts_elevenlabs.py`: ElevenLabs adapter.
+- `src/maya_agent/voice_text.py`: streaming sanitizer that strips URLs, links,
+  markdown, code, paths, IDs and other text that sounds bad aloud before the
+  chunks reach TTS. Raw text is still sent to the UI transcript.
 - `src/maya_agent/instructions.py`: voice prompt loading and language directive.
 - `src/maya_agent/hotkeys.py`: console mute shortcut. Patches the legacy
   LiveKit `readkey` loop and toggles `session.input.set_audio_enabled(...)`.
@@ -89,8 +92,9 @@ starting Python. Use it for anything that loads faster-whisper on CUDA.
   test, not a standalone bundle.
 - `frontend/`: React + Vite local UI (orb, transcript, inline tools/approvals).
 - `packaging/` and `scripts/install-desktop.sh`: icon and desktop-entry install.
-- `prompts/maya.md`: ephemeral voice-format contract, resolved through
-  `MAYA_PROMPT_PATH`. The persona lives in the Hermes profile's `SOUL.md`.
+- `prompts/maya.md`: ephemeral voice-format and problem-solving contract,
+  resolved through `MAYA_PROMPT_PATH`. The persona lives in the Hermes
+  profile's `SOUL.md`.
 
 ## Hermes profile
 

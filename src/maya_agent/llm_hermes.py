@@ -19,6 +19,7 @@ from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 from .background_watcher import BackgroundCompletionWatcher
 from .config import HermesSettings
 from .media_refs import has_image_reference
+from .voice_text import StreamingSpeechSanitizer
 
 logger = logging.getLogger("maya.hermes")
 
@@ -839,6 +840,7 @@ class HermesLLMStream(llm.LLMStream):
         self._finish_reason: str | None = None
         self._saw_server_event = False
         self._idle_timeout = llm_instance._settings.stream_idle_timeout_seconds
+        self._voice_sanitizer = StreamingSpeechSanitizer()
 
     @property
     def run_id(self) -> str | None:
@@ -905,6 +907,15 @@ class HermesLLMStream(llm.LLMStream):
             self._hermes._settings.timeout_seconds,
         ) as lines:
             await self._consume(iter_sse_lines(lines))
+        if not self._cancelled and not self._stop_requested:
+            spoken_tail = self._voice_sanitizer.flush()
+            if spoken_tail:
+                self._send(
+                    llm.ChatChunk(
+                        id=self._chunk_id,
+                        delta=llm.ChoiceDelta(role="assistant", content=spoken_tail),
+                    )
+                )
         if not self._stop_requested:
             self._hermes._start_final_transcript_capture(self._turn_started_at)
         self._hermes._cancel_clarify_poll(notify=True)
@@ -991,12 +1002,14 @@ class HermesLLMStream(llm.LLMStream):
                             "content",
                             {"id": self._chunk_id, "text": content},
                         )
-                    self._send(
-                        llm.ChatChunk(
-                            id=self._chunk_id,
-                            delta=llm.ChoiceDelta(role="assistant", content=content),
+                    spoken = self._voice_sanitizer.feed(content)
+                    if spoken:
+                        self._send(
+                            llm.ChatChunk(
+                                id=self._chunk_id,
+                                delta=llm.ChoiceDelta(role="assistant", content=spoken),
+                            )
                         )
-                    )
 
         usage = payload.get("usage")
         if isinstance(usage, dict):

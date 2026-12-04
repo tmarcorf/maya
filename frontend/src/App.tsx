@@ -6,6 +6,7 @@ import { ClarifyCard } from "./components/ClarifyCard";
 import { CopyButton } from "./components/CopyButton";
 import { ImageGallery } from "./components/ImageGallery";
 import { MarkdownText } from "./components/MarkdownText";
+import { SelectionCopy } from "./components/SelectionCopy";
 import { ToolGroup } from "./components/ToolRow";
 import { extractImages, stripImageReferences } from "./lib/images";
 
@@ -1326,6 +1327,7 @@ export default function App() {
   return (
     <div className="app">
       <div ref={audioRef} className="audio-sink" />
+      <SelectionCopy containerRef={transcriptRef} />
 
       <header className="topbar">
         <div className="brand">
